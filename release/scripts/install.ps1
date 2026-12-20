@@ -777,7 +777,7 @@ try {
         if ($Test5AI) { throw "Alpha 不能加载测试5 专属优化。请使用一键安装的默认选项。" }
         Install-Alpha $targetDir $compat
         & $python -I -B -X utf8 (Join-Path $PackageRoot "gui\server.py") --prepare-alpha-solo --game-dir $targetDir
-        if ($LASTEXITCODE -ne 0) { throw "单人优化未能部署，请根据上方提示修复并重新运行一键安装。" }
+        if ($LASTEXITCODE -ne 0) { throw "Alpha 安装未完成。请按上方提示处理后，重新运行一键安装。" }
         Save-GameSelection
         Write-Ok "[安装成功] MSK Alpha 单人优化已部署。上游 $($compat.alpha_version)"
         if ($compat.game_build -match '^[0-9]+$' -and $compat.game_build -ne '5161504') {

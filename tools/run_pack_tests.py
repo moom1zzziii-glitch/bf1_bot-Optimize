@@ -296,6 +296,15 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
             assert b"CavalryLagMs=225" in data and b"player_damage_dealt_percent=130" in data
     assert list((local / "gui/presets/user").glob("*.json"))
     assert not (package / "gui/presets/user").exists() and not (package / "bf1bot_logs").exists()
+    # Re-extracting the original host detaches all existing links despite identical bytes.
+    host = game / "bf1_no_drm.exe"
+    fresh = game / "reextracted.exe"
+    shutil.copyfile(host, fresh)
+    os.replace(fresh, host)
+    modes = [solo, server_cfg.parent] if alpha == ALPHA5 else [solo]
+    for folder in modes:
+        assert not (folder / host.name).samefile(host)
+        (folder / "bf1stats.bin").write_bytes(folder.name.encode())
     # A v0.3 flag used to leak into the single-player copy and disable the entire mod.
     legacy = b"[rules]\r\nupstream_only=1\r\n[example]\r\nother=7\r\n"
     for target in (game, solo):
@@ -308,12 +317,20 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
         assert (solo / backup_name).read_bytes() == previous_proxy.read_bytes()
         print("PASS 已知旧版优化组件升级与备份")
     assert (solo / "config.txt").read_bytes() == cfg
+    for folder in modes:
+        assert (folder / host.name).samefile(host)
+        assert (folder / "bf1stats.bin").read_bytes() == folder.name.encode()
+        saved, = game.glob(f"bf1bot_before_alpha_*/{folder.name}/{host.name}")
+        assert saved.stat().st_size == host.stat().st_size and not saved.samefile(host)
+    print("PASS 重新解压后自动修复 Alpha 宿主关联，保留旧文件和各模式存档")
     assert (game / "bf1bot_tweaks.ini").read_bytes() == legacy
     assert (solo / "bf1bot_tweaks.ini").read_bytes() == legacy.replace(b"only=1", b"only=0")
     assert any(p.read_bytes() == legacy for p in (solo / ".bf1bot_gui_backups").glob("*/bf1bot_tweaks.ini"))
     # Recover a missing entry from a verified original, including v0.5 DLLs over 16 MiB.
     (game / "dinput8.dll").rename(game / "dinput8.dll.bak")
     install()
+    for folder in modes:
+        assert len(list(game.glob(f"bf1bot_before_alpha_*/{folder.name}/{host.name}"))) == 1
     assert (solo / "config.txt").read_bytes() == cfg
     if alpha == ALPHA5:
         assert server_cfg.read_bytes() == previous

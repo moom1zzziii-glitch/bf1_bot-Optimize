@@ -1,7 +1,7 @@
 """Compile, validate and deploy configurations for the BF1BOT patch baseline."""
 
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
@@ -634,6 +634,45 @@ def launch_native_client(game, compat, status, args, *, local_pid=None, player_e
         os.startfile(str(game / compat["host"]), arguments=args, cwd=str(game))
 
 
+def _link_alpha_files(game, folder, host):
+    """Repair only shared, read-only files in a managed Alpha directory."""
+    pending = {}
+    for name in (host, LSX_FILE, NAV_FILE, "amd_ags_x64.dll", "dbdata.dll", "EAWebKit64.dll",
+                 "Engine.BuildInfo_Win64_retail.dll", "Extension.Twinkle.Codec_Win64_retail.dll",
+                 "Extension.Twinkle.JavaScriptCore_Win64_retail.dll", "steam_appid.txt", "version.json"):
+        src, target = game / name, folder / name
+        if not _safe_entry(src):
+            if name in (host, LSX_FILE, NAV_FILE) or _safe_entry(target):
+                raise ConfigError(f"独立目录与原版不一致，请检查 {name}。")
+            continue
+        exists = _safe_entry(target)
+        if not exists or not target.samefile(src):
+            pending[target] = exists
+    if not pending:
+        return
+
+    # Re-extracting the game or copying its directory can break hard links
+    # even when the bytes match. Stage links to the verified root first.
+    # Keep detached copies on the same volume, including large nav packs.
+    with tempfile.TemporaryDirectory(prefix=".bf1bot-links-", dir=game) as temp:
+        work = Path(temp)
+        links = {}
+        for target in pending:
+            staged = work / target.name
+            try:
+                os.link(game / target.name, staged)
+            except OSError as exc:
+                raise ConfigError(f"无法为 {folder.name} 创建 {target.name} 的硬链接。"
+                                  f"请检查磁盘是否支持硬链接及目录写入权限。{exc}") from exc
+            links[target] = staged
+        with _replace_managed_files(game, links, pending, work, "修复共享文件") as saved:
+            for target in links:
+                if not _safe_entry(target) or not target.samefile(game / target.name):
+                    raise ConfigError(f"{folder.name} 中的 {target.name} 关联校验失败。")
+            if any(pending.values()):
+                saved.rename(game / ("bf1bot_before_alpha_" + uuid.uuid4().hex))
+
+
 def _prepare_alpha(game, folder, compat, status):
     # The parent always retains the unmodified Alpha pair, including on launch failure.
     # Share read-only dependencies. Each mode owns its config, saves and logs.
@@ -653,18 +692,7 @@ def _prepare_alpha(game, folder, compat, status):
         if not link.is_dir() or not link.samefile(game / name):
             raise ConfigError(f"独立目录的 {name} 已指向其他位置。")
     host = compat["host"]
-    for name in (host, LSX_FILE, NAV_FILE, "amd_ags_x64.dll", "dbdata.dll", "EAWebKit64.dll",
-                 "Engine.BuildInfo_Win64_retail.dll", "Extension.Twinkle.Codec_Win64_retail.dll",
-                 "Extension.Twinkle.JavaScriptCore_Win64_retail.dll", "steam_appid.txt", "version.json"):
-        src, target = game / name, folder / name
-        if not _safe_entry(src):
-            if name in (host, LSX_FILE, NAV_FILE) or _safe_entry(target):
-                raise ConfigError(f"独立目录与原版不一致，请检查 {name}。")
-            continue
-        if not _safe_entry(target):
-            os.link(src, target)
-        if not target.samefile(src):
-            raise ConfigError(f"独立目录的 {name} 与原版不一致，请检查后再启动。")
+    _link_alpha_files(game, folder, host)
     upstream = folder / "bf1bot.dll"
     if not _safe_entry(upstream):
         _atomic_write(upstream, (game / PROXY_FILE).read_bytes())
@@ -2798,6 +2826,45 @@ def _test5_defaults(data):
     return _game_document(data, defaults, merge, allowed=allowed)
 
 
+@contextmanager
+def _replace_managed_files(game_dir, prepared, before, work, action):
+    # Keep original files on the same volume until all replacements succeed.
+    restored = []
+    saved = work / "original"
+    saved.mkdir()
+    try:
+        for target, staged in prepared.items():
+            previous = None
+            if before[target]:
+                previous = saved / target.relative_to(game_dir)
+                previous.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(target, previous)
+            restored.append((target, previous))
+            if staged is not None:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staged, target)
+        yield saved
+    except (OSError, ConfigError) as exc:
+        failures = []
+        for target, previous in reversed(restored):
+            try:
+                if previous is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    os.replace(previous, target)
+            except OSError:
+                failures.append(str(target))
+        if failures:
+            recovery = game_dir / ("bf1bot_import_recovery_" + uuid.uuid4().hex)
+            saved.rename(recovery)
+            raise ConfigError(f"{action}中断。以下文件未能还原：{', '.join(failures)}。原文件保存在 {recovery}。") from exc
+        if isinstance(exc, PermissionError):
+            if getattr(exc, "winerror", None) in (32, 33):
+                raise ConfigError(f"{Path(exc.filename).name} 被占用，已还原原文件。请退出游戏和独立服务器后重试。") from exc
+            raise ConfigError(f"{action}中断，已还原原文件。请检查文件占用和写入权限。{exc}") from exc
+        raise ConfigError(f"{action}中断，已还原原文件：{exc}") from exc
+
+
 def _install_import(game_dir, prepared, before, work, version):
     # Include both incompatible save files in the same rollback transaction as the DLLs.
     if version == ALPHA5:
@@ -2831,21 +2898,7 @@ def _install_import(game_dir, prepared, before, work, version):
                 staged = work / ("host-v05.txt" if dedicated else "solo-v05.txt")
                 staged.write_bytes(updated)
                 prepared[target], before[target] = staged, True
-    # Keep original files on the same volume until all replacements succeed.
-    restored = []
-    saved = work / "original"
-    saved.mkdir()
-    try:
-        for target, staged in prepared.items():
-            previous = None
-            if before[target]:
-                previous = saved / target.relative_to(game_dir)
-                previous.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(target, previous)
-            restored.append((target, previous))
-            if staged is not None:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(staged, target)
+    with _replace_managed_files(game_dir, prepared, before, work, "导入") as saved:
         module = game_dir / ("bf1bot.dll" if version == V03 else PROXY_FILE)
         if (identify_upstream(module)["kind"] != version or
                 identify_host(game_dir / HOSTS[host_family(version)])["kind"] != required_host(version) or
@@ -2861,21 +2914,6 @@ def _install_import(game_dir, prepared, before, work, version):
             recovery = game_dir / (prefix + uuid.uuid4().hex)
             saved.rename(recovery)
             return str(recovery)
-    except (OSError, ConfigError) as exc:
-        failures = []
-        for target, previous in reversed(restored):
-            try:
-                if previous is None:
-                    target.unlink(missing_ok=True)
-                else:
-                    os.replace(previous, target)
-            except OSError:
-                failures.append(str(target))
-        if failures:
-            recovery = game_dir / ("bf1bot_import_recovery_" + uuid.uuid4().hex)
-            saved.rename(recovery)
-            raise ConfigError(f"导入中断。以下文件未能还原：{', '.join(failures)}。原文件保存在 {recovery}。") from exc
-        raise ConfigError(f"导入中断，已还原原文件：{exc}") from exc
 
 
 def import_offline_mod(zip_path, game_dir):

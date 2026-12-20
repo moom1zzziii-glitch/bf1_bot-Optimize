@@ -51,6 +51,69 @@ class ConfigSourceTests(unittest.TestCase):
                 self.assertEqual(response.status, 200, data)
                 return data
 
+    def test_alpha_relinks_detached_files_and_keeps_local_state(self):
+        host = "bf1_no_drm.exe"
+        shared = {host: b"host", engine.LSX_FILE: b"lsx", engine.NAV_FILE: b"nav", "version.json": b"new"}
+        local = {"config.txt": b"settings", "bf1stats.bin": b"progress", "dinput8.dll": b"proxy",
+                 "bf1bot.dll": b"upstream", "custom.txt": b"custom"}
+        for name, data in shared.items():
+            (self.game / name).write_bytes(data)
+        for role in ({}, {"server": True}, {"client": True}):
+            with self.subTest(role=role):
+                folder = engine._alpha_path(self.game, create=True, **role)
+                detached = {host: b"host", engine.NAV_FILE: b"old nav", "version.json": b"old"}
+                for name, data in (detached | local).items():
+                    (folder / name).write_bytes(data)
+                for _ in range(2):
+                    engine._link_alpha_files(self.game, folder, host)
+                    for name, data in shared.items():
+                        self.assertTrue((folder / name).samefile(self.game / name))
+                        self.assertEqual((self.game / name).read_bytes(), data)
+                    for name, data in local.items():
+                        self.assertEqual((folder / name).read_bytes(), data)
+                saved, = self.game.glob(f"bf1bot_before_alpha_*/{folder.name}")
+                self.assertEqual({f.name: f.read_bytes() for f in saved.iterdir()}, detached)
+                self.assertFalse((saved / host).samefile(self.game / host))
+
+    def test_alpha_link_repair_rolls_back_partway_through_switch(self):
+        host = "bf1_no_drm.exe"
+        folder = engine._alpha_path(self.game, server=True, create=True)
+        for name in (host, engine.LSX_FILE, engine.NAV_FILE):
+            (self.game / name).write_bytes(b"source")
+        for name in (host, engine.NAV_FILE):
+            (folder / name).write_bytes(b"detached")
+        replace = engine.os.replace
+
+        def locked(src, dst):
+            if dst == folder / engine.NAV_FILE and src.parent.name.startswith(".bf1bot-links-"):
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with patch.object(engine.os, "replace", side_effect=locked):
+            with self.assertRaisesRegex(engine.ConfigError, "已还原原文件.*文件占用"):
+                engine._link_alpha_files(self.game, folder, host)
+        self.assertFalse((folder / engine.LSX_FILE).exists())
+        for name in (host, engine.NAV_FILE):
+            self.assertEqual((folder / name).read_bytes(), b"detached")
+            self.assertEqual((self.game / name).read_bytes(), b"source")
+        self.assertFalse(any(self.game.glob(".bf1bot-links-*")))
+
+    def test_alpha_repair_refuses_unmanaged_folder_or_unsafe_target(self):
+        host = "bf1_no_drm.exe"
+        for name in (host, engine.LSX_FILE, engine.NAV_FILE):
+            (self.game / name).write_bytes(b"source")
+        unknown = self.game / engine.ALPHA_SOLO
+        unknown.mkdir()
+        with self.assertRaisesRegex(engine.ConfigError, "已被占用"):
+            engine._alpha_path(self.game, create=True)
+        folder = engine._alpha_path(self.game, client=True, create=True)
+        (folder / host).write_bytes(b"detached")
+        (folder / engine.NAV_FILE).mkdir()
+        with self.assertRaisesRegex(engine.ConfigError, "unsafe file"):
+            engine._link_alpha_files(self.game, folder, host)
+        self.assertEqual((folder / host).read_bytes(), b"detached")
+        self.assertFalse((folder / engine.LSX_FILE).exists())
+
     def test_alpha5_upgrade_preserves_settings_isolates_progress_and_selects_server(self):
         game, source = self.game, self.root / "MSK"
         source.mkdir()

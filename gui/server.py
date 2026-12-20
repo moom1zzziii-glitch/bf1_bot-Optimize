@@ -1122,13 +1122,15 @@ def main(argv=None):
     if args.prepare_alpha_solo:
         if not args.game_dir or args.launch_game:
             parser.error("--prepare-alpha-solo requires --game-dir and cannot launch the game")
+        mode = "单人"
         try:
             config = engine.install_alpha_solo(args.game_dir)
             if engine.active_upstream(args.game_dir) == engine.ALPHA5:
+                mode = "独立服"
                 dedicated = engine.install_alpha_server(args.game_dir)
                 print(f"独立服务器优化已准备。人机数量 {dedicated['bots']}，与单人及原生配置分开保存。", flush=True)
         except (ValueError, OSError) as exc:
-            print(f"[错误] Alpha 优化未就绪。{exc}", file=sys.stderr, flush=True)
+            print(f"[错误] Alpha {mode}优化未就绪。{exc}", file=sys.stderr, flush=True)
             return 1
         elite = "已开启" if config["EliteBots"] and config["EliteMask"] != 0 else "按本机设置关闭"
         print(f"单人目录已验证。人机数量 {config['bots']}，人机精英兵{elite}。无需 Frosty。", flush=True)
