@@ -2,7 +2,7 @@
 
 适用于《战地 1》MSK 离线人机模组的单人、独立服优化补丁和中文控制台，支持 Windows x64。
 
-**[下载 v0.7.9 纯净分享版（Windows x64）](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.7.9/BF1BOT-AI-Patch-v0.7.9-win-x64.zip)** · [正式发布页](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/tag/v0.7.9) · [SHA256SUMS.txt](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.7.9/SHA256SUMS.txt) · [校验方法](docs/镜像下载与校验.md)
+**[下载 v0.8.3 纯净分享版（Windows x64）](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.8.3/BF1BOT-AI-Patch-v0.8.3-win-x64.zip)** · [正式发布页](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/tag/v0.8.3) · [SHA256SUMS.txt](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.8.3/SHA256SUMS.txt) · [校验方法](docs/镜像下载与校验.md)
 
 [新手指南](release/新手请先看.txt) · [控制台设置](docs/GUI使用说明.md) · [版本记录](docs/CHANGELOG.md) · [反馈问题](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/issues/new?template=bug_report.md)
 
@@ -59,8 +59,8 @@
 ## 升级与排查
 
 - 从旧版 MSK 升级时请先备份个人设置，再按目标版本安装完整 MSK 原包。不要混搭不同版本的启动文件、导航文件或 DLL。使用新解压目录里的安装器。
-- 从 v0.7.9 开发包迁到 v0.7.9 正式版时，请下载对应的正式 ZIP，解压到新文件夹并重新运行「一键安装」。安装器会备份已识别的单人组件，保留已设置的参数。若遇到未知文件，请按提示核对原件。
-- Alpha 单人配置在游戏根目录下的 `BF1BOT_Alpha_Solo` 内独立保存。联机前退出单人游戏，在控制台切换开局方式。不要将单人目录内的文件复制到游戏根目录。
+- 从 v0.7.9 正式版或已识别的 0.8 系列开发包升级时，请下载对应的正式 ZIP，解压到新文件夹并重新运行「一键安装」。安装器会备份已识别的单人组件，保留已设置的参数。若遇到未知文件，请按提示核对原件。
+- Alpha 单人配置通常在游戏根目录下的 `BF1BOT_Alpha_Solo` 内独立保存。exFAT 游戏盘使用本机 NTFS 用户目录，具体位置以控制台为准。联机前退出单人游戏，在控制台切换开局方式。不要将单人目录内的文件复制到游戏根目录。
 - 转发时只分享原始 ZIP 或发行页链接。个人预设、启动方案、控制台日志和默认导出的诊断包位于当前账户的 `%LOCALAPPDATA%\BF1BOT-AI-Patch` 下。旧解压目录里的私人预设不会自动导入。
 - 出现异常时请记录 MSK 版本、地图、模式、人数及发生时间。运行「一键打包日志.bat」，检查个人信息后再[提交反馈](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/issues/new?template=bug_report.md)。[安装与回退说明](release/安装与回退说明.txt) 包含更详细的恢复步骤。
 
@@ -70,7 +70,7 @@
 
 ## 技术概览与从源码编译
 
-Alpha 单人使用独立目录，复用本机游戏资源。安装时检查上游和配套组件，游戏盘需支持硬链接和目录联接。不同 MSK 版本的入口独立校验。v0.3 的规则及配置见[技术参考](docs/技术参考.md)。
+Alpha 单人使用独立目录，复用本机游戏资源。安装时检查上游和配套组件，单人工作目录需支持硬链接和目录联接。不同 MSK 版本的入口独立校验。v0.3 的规则及配置见[技术参考](docs/技术参考.md)。
 
 ### 从源码编译（Windows x64）
 环境要求：[MSYS2](https://www.msys2.org/) UCRT64 工具链（`gcc`、`objdump`、`windres`）、[Python 3.10+](https://www.python.org/) 与 [Git](https://git-scm.com/)。建议将编译产物输出至仓库外部目录：
