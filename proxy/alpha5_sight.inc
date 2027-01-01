@@ -7,7 +7,10 @@ static float (*a5_read_action)(Addr,unsigned);
 static void (*a5_write_axis)(Addr,unsigned,float);
 static void (*a5_write_button)(Addr,unsigned,BYTE);
 static void (*a5_write_yaw)(Addr,float);
-enum { A5_FIRE=0x3caf8530 };
+/* Stock Soldier and Horse input maps share the trigger and item-select
+   commands. Both mounted melee weapon assets use the horse melee command. */
+enum { A5_FIRE=0x3caf8530, A5_ITEM1=0x33ebbc13, A5_ITEM2=0x33ebbc10,
+       A5_HORSE_MELEE=0x251695e4, A5_GRENADE=0x5babcc60, A5_RELOAD=0x4370acd9 };
 enum { A5_CLEAR,A5_SMOKE,A5_FIRST,A5_PAUSE,A5_SHOTGUN,A5_RIDER,A5_REASONS };
 static volatile LONG a5_pressed,a5_stopped[A5_REASONS],a5_failed,a5_clouds,a5_crossings;
 static struct { Addr projectile,explosion; } a5_types[16];
@@ -21,18 +24,34 @@ typedef struct {
   ULONGLONG last,acquired,hidden_until,started,last_shot;
   float yaw,pitch;
   bool aimed,shotgun,tracking;
+  struct {
+    Addr horse;
+    unsigned mode,pulse;
+    ULONGLONG next_hit,select_at,updated;
+    bool fired;
+  } attack;
 } A5Track;
 static A5Track a5_tracks[254];
+static volatile LONG a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed;
 
 static void a5_reset_stats(void) {
   InterlockedExchange(&a5_pressed,0);
   InterlockedExchange(&a5_failed,0);
   InterlockedExchange(&a5_clouds,0);
   InterlockedExchange(&a5_crossings,0);
+  InterlockedExchange(&a5_flame,0);
+  InterlockedExchange(&a5_club,0);
+  InterlockedExchange(&a5_sidearm,0);
+  InterlockedExchange(&a5_rifle,0);
+  InterlockedExchange(&a5_blade,0);
+  InterlockedExchange(&a5_switches,0);
+  InterlockedExchange(&a5_missed,0);
   for (unsigned i=1;i<A5_REASONS;i++) InterlockedExchange(a5_stopped+i,0);
 }
 
 static void a5_report_sight(void) {
+  plog("alpha5 ai_input flame=%ld club=%ld sidearm=%ld rifle=%ld mounted_melee=%ld switch=%ld failed=%ld",
+       a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed);
   AcquireSRWLockShared(&sight_lock);
   unsigned types=a5_type_count;
   ReleaseSRWLockShared(&sight_lock);
@@ -80,7 +99,7 @@ static void a5_inventory(Addr player,Addr body,int bot) {
   for (unsigned i=0;i<ARRAYSIZE(slots);i++) {
     unsigned slot=slots[i];
     Addr asset=slot<count ? spot_ptr(bounds[0]+slot*0x60+8) : 0;
-    if (!asset && bot>=0) asset=spot_ptr(repair_mod+0x7d1f3b0+bot*0x80+slot*8);
+    if (!asset && bot>=0) asset=spot_ptr(repair_mod+A5_EQUIPMENT+bot*0x80+slot*8);
     if (asset && sight_asset_contains(asset,"smoke")) a5_register_smoke(body,slot);
   }
 }
@@ -117,7 +136,7 @@ static void a5_release_trigger(Addr input,unsigned reason) {
 
 static bool a5_shotgun(A5Track *track,unsigned bot) {
   Addr asset=t5_primary[bot];
-  if (!asset) asset=spot_ptr(repair_mod+0x7d1f3b0+bot*0x80);
+  if (!asset) asset=spot_ptr(repair_mod+A5_EQUIPMENT+bot*0x80);
   if (asset!=track->primary) {
     track->primary=asset;
     track->shotgun=asset && sight_asset_contains(asset,"/Shotguns/");
@@ -226,12 +245,17 @@ static unsigned a5_target(A5Track *track,Addr state,unsigned bot,T5Command *cmd,
   return reason;
 }
 
+#include "alpha5_special.inc"
+
 static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   int i=t5_owned(player);
-  if (i<0 || !t5_active() || input!=repair_mod+0x776f360+(Addr)i*0x1000) return;
+  if (i<0 || !t5_active() || input!=repair_mod+A5_INPUTS+(Addr)i*0x1000) return;
   Addr soldier=spot_ptr(player+0x1d18);
-  if (!soldier || t5_mounted(player)) return;
-  Addr states=spot_ptr(repair_mod+0xddf460);
+  if (!soldier) return;
+  Addr vehicle=spot_ptr(player+0x1d38);
+  Addr horse=vehicle && vehicle!=soldier ? vehicle : 0;
+  if (horse && (spot_int(player+0x1d30)!=0 || t5_model(horse)!=CLAIM_HORSE)) return;
+  Addr states=spot_ptr(repair_mod+A5_RVA(0xddf460,0x5b01798));
   Addr state=states+(Addr)i*0x710;
   BYTE firing;
   if (!states || !spot_read(state+0x70a,&firing,1)) return;
@@ -239,7 +263,7 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   bool view=(spot_int(input+0x4d0)&1) && isfinite(angles[0]) && isfinite(angles[1]);
   float pressed=a5_read_action(input,A5_FIRE);
   bool fire=pressed>0 && isfinite(pressed);
-  if (fire && firing!=1) {
+  if (!horse && fire && firing!=1) {
     /* The same input also operates tools. A held primary or secondary
        can still have a queued shot after the intent byte was cleared. */
     Addr held=a5_held(soldier);
@@ -247,12 +271,16 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   }
   A5Track *track=a5_tracks+i;
   LONG revision=__atomic_load_n(&t5_revision,__ATOMIC_RELAXED);
-  if (track->soldier!=soldier || track->world!=t5_epoch || track->revision!=revision)
+  if (track->soldier!=soldier || track->world!=t5_epoch || track->revision!=revision || track->attack.horse!=horse)
     *track=(A5Track){.soldier=soldier,.world=t5_epoch,.revision=revision};
+  track->attack.horse=horse;
   T5Command command={.fire=fire,.yaw=angles[0],.pitch=angles[1]};
   if (view) InterlockedIncrement(&t5_aim_calls);
   if (firing==1) InterlockedIncrement(&t5_aim_ready);
   unsigned reason=a5_target(track,state,(unsigned)i,&command,view,now);
+  if (horse || __atomic_load_n(&t5_special_life[i],__ATOMIC_ACQUIRE)==soldier || track->attack.mode)
+    a5_special_input(track,player,(unsigned)i,input,state,view,reason,now,&command);
+  fire=command.fire;
   if (fire) {
     InterlockedIncrement(&a5_pressed);
     if (reason) a5_release_trigger(input,reason);

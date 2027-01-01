@@ -239,8 +239,8 @@ class PersistentUpdateTests(unittest.TestCase):
         self.args = Namespace(command="local", zip=self.path, desktop=self.root, channel="beta",
                               dry_run=False, non_interactive=True)
         self.enterContext(patch.object(updater, "PACKAGE_ROOT", self.old))
-        self.enterContext(patch.object(os, "environ", os.environ | {
-            "SystemRoot": str(self.root / "Windows"), "LOCALAPPDATA": str(self.root / "AppData")}))
+        self.enterContext(patch.dict(os.environ, {"SystemRoot": str(self.root / "Windows"),
+                                                "LOCALAPPDATA": str(self.root / "AppData")}))
         self.out, self.err = io.StringIO(), io.StringIO()
         self.enterContext(redirect_stdout(self.out))
         self.enterContext(redirect_stderr(self.err))

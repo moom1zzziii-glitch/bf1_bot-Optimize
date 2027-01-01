@@ -89,8 +89,10 @@ static void settings_and_gate(void) {
   FILE *file = _wfopen(g_tweakpath, L"wb");
   assert(file && fwrite("abc", 1, 3, file) == 3 && !fclose(file));
   HANDLE h = CreateFileW(g_tweakpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-  assert(file_matches_sha256(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-  assert(!file_matches_sha256(h, V03_DLL) && !file_matches_sha256(h, V04_DLL));
+  char digest[65];
+  assert(file_sha256(h,digest));
+  assert(!strcmp(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+  assert(strcmp(digest,V03_DLL) && strcmp(digest,V04_DLL));
   CloseHandle(h);
   file = _wfopen(g_tweakpath, L"wb");
   assert(file && !fclose(file));

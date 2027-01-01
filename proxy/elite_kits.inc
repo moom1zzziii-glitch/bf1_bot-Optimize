@@ -159,7 +159,7 @@ static const char *const elite_suffixes[] = {
 };
 #undef OP_SUFFIX
 
-static unsigned elite_type(Addr kit, bool *suffixed) {
+static unsigned elite_type_for(Addr kit, bool *suffixed, bool ai) {
   static const char *const teams[] = {"AHU", "UK", "GER", "USA", "OTM", "ITA",
                                       "FRA", "RUS", "BOL", "UKG", "OTT", "UKM"};
   char path[96];
@@ -172,7 +172,9 @@ static unsigned elite_type(Addr kit, bool *suffixed) {
     *suffixed = true;
     size_t i = 0;
     while (i < ARRAYSIZE(elite_suffixes) && _stricmp(suffix, elite_suffixes[i])) ++i;
-    if (i == ARRAYSIZE(elite_suffixes)) return ELITE_KIND_COUNT;
+    if (i == ARRAYSIZE(elite_suffixes) &&
+        (!ai || (_stricmp(suffix,"_Albion") && _stricmp(suffix,"_Alps") &&
+                 _stricmp(suffix,"_SeaSky") && _stricmp(suffix,"_Apocalypse")))) return ELITE_KIND_COUNT;
     *suffix = 0;
   }
   for (size_t f = 0; f < ARRAYSIZE(teams); f++) {
@@ -184,6 +186,10 @@ static unsigned elite_type(Addr kit, bool *suffixed) {
       if (!_stricmp(kind, elite_names[i])) return i;
   }
   return ELITE_KIND_COUNT;
+}
+
+static unsigned elite_type(Addr kit, bool *suffixed) {
+  return elite_type_for(kit,suffixed,false);
 }
 
 static Addr elite_choices(Addr kit, unsigned field) {

@@ -16,10 +16,12 @@ static Addr players[255][1024],slots[255];
 static ULONGLONG now=1000;
 static void roster_fixture(unsigned n) {
   Addr manager=repair_mod+0x1000;
-  Addr *bots=(Addr *)(repair_mod+MSK_SITE(0x74c0840,0x75e3df0));
-  *(unsigned *)(repair_mod+MSK_SITE(0x749b910,0x74af338))=n;
-  *(Addr *)(repair_mod+MSK_SITE(0x74c1038,0x7a52d98))=77;
+  Addr *bots=(Addr *)(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,A5_PLAYERS));
+  unsigned *count=(unsigned *)(repair_mod+MSK_SITE(0x749b910,0x74af338,A5_COUNT));
+  *count=n;
+  *(Addr *)(repair_mod+MSK_SITE(0x74c1038,0x7a52d98,A5_LOCAL_ID))=77;
   *(Addr *)(t5_host+0x39c62e0)=repair_mod;
+  *(Addr *)(t5_host+0x39c62e8)=manager;
   *(Addr *)(repair_mod+0x68)=manager;
   t5_extra_ms=10000;
   t5_global_driver=true;
@@ -63,12 +65,25 @@ static void roster_fixture(unsigned n) {
   t5_update_world(manager,(Addr)slots,n+1,now+=400);
   assert(!t5_human);
   bots[0]=who;
-  *(unsigned *)(repair_mod+MSK_SITE(0x749b910,0x74af338))=255;
+  *count=255;
   t5_update_world(manager,(Addr)slots,n+1,now+=400);
   assert(!t5_human);
-  *(unsigned *)(repair_mod+MSK_SITE(0x749b910,0x74af338))=0;
+  *count=0;
   t5_update_world(manager,(Addr)slots,1,now+=400);
   assert(t5_human==slots[0] && !t5_samples[n-1].player && !t5_samples[0].detached);
+  /* Map teardown with a still-readable roster, then reuse the same addresses. */
+  t5_swap=(SeatRequest){.player=slots[0],.vehicle=who,.expires=now+2200};
+  t5_driver.player=slots[0];
+  t5_driver.vehicle=who;
+  t5_driver.due=now+300;
+  t5_pending_team.player=slots[0];
+  *(Addr *)(t5_host+0x39c62e8)=0;
+  t5_update_world(manager,(Addr)slots,1,++now);
+  assert(!t5_human && !t5_swap.vehicle && !t5_pending_team.player);
+  assert(!t5_driver.due && !t5_driver.vehicle);
+  *(Addr *)(t5_host+0x39c62e8)=manager;
+  t5_update_world(manager,(Addr)slots,1,++now);
+  assert(t5_human==slots[0] && !t5_swap.vehicle && !t5_driver.due);
 }
 
 /* Real Windows CPU Sets on this test thread. Load samples are deterministic.
@@ -201,14 +216,17 @@ static void repeated_lists(void) {
 }
 
 int main(void) {
-  repair_mod=(Addr)VirtualAlloc(NULL,0x7b90000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+  repair_mod=(Addr)VirtualAlloc(NULL,0x7d00000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
   assert(repair_mod);
   t5_host=repair_mod;
   const unsigned sizes[]={63,100,128,180,254};
-  for (int layout=0;layout<2;layout++) {
+  for (int layout=0;layout<4;layout++) {
     alpha_ai=layout!=0;
+    alpha5=layout>=2;
+    alpha51=layout==3;
     for (unsigned i=0;i<ARRAYSIZE(sizes);i++) roster_fixture(sizes[i]);
   }
+  alpha5=alpha51=false;
   assert(VirtualFree((void *)repair_mod,0,MEM_RELEASE));
   final_slots();
   repeated_lists();

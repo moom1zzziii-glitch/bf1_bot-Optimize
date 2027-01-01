@@ -24,8 +24,9 @@ import uuid
 import zipfile
 
 from gui import logging_sys as diagnostics
-from gui.compatibility import (ALPHA, ALPHA5, ALPHAS, ALPHA_SOLO_BACKUPS, PREVIOUS_PROXIES, HOSTS, LSX_FILE, NATIVE_VERSIONS, NAV_FILE, TEST4, TEST5, V03, V04,
-                               active_upstream, host_family, required_host, identify_host, identify_upstream,
+from gui.compatibility import (ALPHA, ALPHA5, ALPHA51, ALPHA5_SERIES, ALPHAS, ALPHA_SOLO_BACKUPS, PREVIOUS_PROXIES,
+                               HOSTS, LSX_FILE, NATIVE_VERSIONS, NAV_FILE, TEST4, TEST5, V03, V04,
+                               active_upstream, alpha_root, host_family, required_host, identify_host, identify_upstream,
                                navigation_error, resolve_compatibility as _resolve_pair)
 from gui.elite_resources import (LEGACY_AI_MINIMUM, LEGACY_PLAYER_MINIMUM, POSTSPAWN_FIRST_RELEASE,
                                  RELEASE_CATEGORY, elite_resource_version, has_legacy_postspawn_graph)
@@ -407,7 +408,7 @@ TEST5_KEYS = LEGACY_KEYS | {"network": {"enable60hz"}, "offlineai": {k.lower() f
 GAME_KEYS = TEST5_KEYS | {"match": {"mode", "usededicatedserver"}}
 TEST4_KEYS = {"bots": {"count", "bayonetcharge"}, "match": {"mode"}, "operations": GAME_KEYS["operations"]}
 GAME_KEYS_BY_VERSION = {V03: LEGACY_KEYS, TEST4: TEST4_KEYS, TEST5: TEST5_KEYS,
-                        ALPHA5: LEGACY_KEYS | {"network": {"enable60hz"}, "match": GAME_KEYS["match"]},
+                        **dict.fromkeys(ALPHA5_SERIES, LEGACY_KEYS | {"network": {"enable60hz"}, "match": GAME_KEYS["match"]}),
                         ALPHA: LEGACY_KEYS | {"network": {"enable60hz"}}}
 
 SPOT_PARAMETERS = {
@@ -446,7 +447,9 @@ def _alpha_source(upstream):
     image = _proxy_dll_path().read_bytes()
     markers = (b"Alpha v0.5 solo verified", b"Alpha v0.5 server verified", b"Alpha v0.5 client verified",
                b"giant=%u loadout=%u cavalry=%u", b"alpha5 sight trigger=%ld",
-               b"team_hook=%u smoke_hook=%u", b"alpha5 player_elite stage=ready") if upstream == ALPHA5 else (b"Alpha solo v2",)
+               b"team_hook=%u smoke_hook=%u", b"alpha5 player_elite stage=ready") if upstream in ALPHA5_SERIES else (b"Alpha solo v2",)
+    if upstream == ALPHA51:
+        markers += (b"Alpha v0.5.1 %s verified",)
     if any(marker not in image for marker in markers):
         return None
     return source["identity"]["sha256"]
@@ -466,21 +469,40 @@ def _initial_solo_settings(text, *, alpha5=False):
 
 
 def _alpha_path(game, *, server=False, client=False, create=False):
+    root = alpha_root(game)
+    if root != game:
+        for parent in (root.parent.parent, root.parent, root):
+            if not _safe_entry(parent, directory=True) and create:
+                parent.mkdir(exist_ok=True)
     if client:
-        folder = game / ALPHA_CLIENT
+        folder = root / ALPHA_CLIENT
         marker, identity = folder / ".bf1bot-alpha-client", b"MSK 5161504 Alpha v0.5 client\n"
     elif server:
-        folder = game / ALPHA_SERVER
+        folder = root / ALPHA_SERVER
         marker, identity = folder / ".bf1bot-alpha-server", b"MSK 5161504 Alpha v0.5 server\n"
     else:
-        folder = game / ALPHA_SOLO
+        folder = root / ALPHA_SOLO
         marker, identity = folder / SOLO_MARKER, b"MSK 5161504 Alpha\n"
     if _safe_entry(folder, directory=True):
         if not _safe_entry(marker) or marker.read_bytes() != identity:
             raise ConfigError(f"{folder.name} 已被占用。请先移走同名目录。")
     elif create:
-        folder.mkdir()
-        marker.write_bytes(identity)
+        with tempfile.TemporaryDirectory(prefix=".bf1bot-mode-", dir=root) as temp:
+            staged = Path(temp) / folder.name
+            staged.mkdir()
+            (staged / marker.name).write_bytes(identity)
+            # A failed installation on exFAT may already have settings and an
+            # empty Core directory. Import only user files from a marked mode.
+            old = game / folder.name
+            if root != game and _safe_entry(old, directory=True):
+                tag = old / marker.name
+                if not _safe_entry(tag) or tag.read_bytes() != identity:
+                    raise ConfigError(f"{old} 未标记为本补丁的独立目录，已保留原文件。")
+                for name in (MOD_FILE, MAP_FILE, NAME_FILE, TWEAK_FILE, "ServerSettings.txt",
+                             "bf1stats.bin", "bf1stats_v2.bin"):
+                    if _safe_entry(old / name):
+                        shutil.copyfile(old / name, staged / name)
+            staged.rename(folder)
     return folder
 
 
@@ -507,9 +529,12 @@ def _alpha_settings(game, *, server=False, alpha5=False):
     folder = _alpha_path(game, server=server, create=True)
     # Seed exactly once. Never share writable configs, logs, backups or progress.
     seed = _alpha_seed(game, server)
-    for name in (MOD_FILE, MAP_FILE, NAME_FILE, "ServerSettings.txt"):
+    configured = server and _safe_entry(folder / MOD_FILE)
+    # Write the initial config last. An existing server without a rotation
+    # or name list must not inherit later edits from single-player.
+    for name in (MAP_FILE, NAME_FILE, "ServerSettings.txt", MOD_FILE):
         source, target = seed / name, folder / name
-        if _safe_entry(target):
+        if _safe_entry(target) or (configured and name in (MAP_FILE, NAME_FILE)):
             continue
         if server and (name == "ServerSettings.txt" or not _safe_entry(source)):
             source = game / name
@@ -538,7 +563,7 @@ def _alpha_disabled(folder):
     return _safe_entry(tweaks) and _upstream_only(_read_ini(tweaks))
 
 
-def install_alpha_solo(game_dir):
+def install_alpha_solo(game_dir, *, solo_only=False):
     """Prepare and check the same isolated deployment used by the launcher, without starting it."""
     game = _game_path(game_dir)
     compat = resolve_compatibility(game)
@@ -546,10 +571,13 @@ def install_alpha_solo(game_dir):
         raise ConfigError(compat["reason"] or "需要完整配对的 MSK Alpha。")
     if not compat["capabilities"]["test5_ai"]["available"]:
         raise ConfigError(compat["solo_problem"])
-    if compat["upstream"] == ALPHA5:
+    alpha5 = compat["upstream"] in ALPHA5_SERIES
+    if alpha5 and not solo_only:
         with tempfile.TemporaryDirectory(prefix=".bf1bot-upgrade-", dir=game) as temp:
-            _install_import(game, {}, {}, Path(temp), ALPHA5)
-    alpha5 = compat["upstream"] == ALPHA5
+            _install_import(game, {}, {}, Path(temp), compat["upstream"])
+        client = _alpha_path(game, client=True)
+        if client.is_dir():
+            _prepare_alpha(game, client, compat, {"data_path": ""})
     folder = _alpha_settings(game, alpha5=alpha5)
     config = folder / MOD_FILE
     text = _game_document(config.read_bytes())
@@ -565,6 +593,29 @@ def install_alpha_solo(game_dir):
     if _alpha_disabled(folder) or any(current[k] != v for k, v in changes.items()):
         raise ConfigError("单人配置未能写入，请检查单人目录的写入权限。")
     return current
+
+
+def setup_offline_solo(game_dir, *, missing_only):
+    """Install the isolated simulation for an offline launcher, without opening a client."""
+    game = _game_path(game_dir)
+    compat = resolve_compatibility(game)
+    if compat["upstream"] not in ALPHAS or compat["mode"] != "native" or not compat["capabilities"]["test5_ai"]["available"]:
+        raise ConfigError(compat.get("solo_problem") or compat["reason"] or "此 MSK 版本不能自动安装单人优化。")
+    folder = _alpha_path(game)
+    installed = folder / PROXY_FILE
+    current = _alpha_source(compat["upstream"])
+    if folder.exists() and missing_only:
+        if not (_safe_entry(installed) and _safe_entry(folder / "bf1bot.dll") and _safe_entry(folder / MOD_FILE)):
+            raise ConfigError("发现未完成的单人优化安装。请在助手中选择修复，原有文件已保留。")
+        return "current" if identify_upstream(installed)["sha256"] == current else "existing"
+    if _safe_entry(installed):
+        previous = identify_upstream(installed)["sha256"]
+        if previous != current and previous not in ALPHA_SOLO_BACKUPS:
+            raise ConfigError("已有其他版本的优化，不能直接覆盖。请使用配套控制台。")
+    install_alpha_solo(game, solo_only=True)
+    if identify_upstream(installed)["sha256"] != current:
+        raise ConfigError("单人优化组件回读不一致。")
+    return "installed"
 
 
 def install_alpha_server(game_dir):
@@ -616,9 +667,11 @@ def _prepare_alpha_client(game, compat, status, *, local_server=False):
     return exe
 
 
-def _launch_alpha(exe, args, mode, *, local_pid=None, player_elites=False):
+def _launch_alpha(exe, args, mode, *, local_pid=None, player_elites=False, role_table=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("BF1BOT_ALPHA_")}
     env["BF1BOT_ALPHA_" + mode] = "1"
+    if role_table is not None and mode in ("SOLO", "SERVER"):
+        env["BF1BOT_ALPHA_ROLE_TABLE"] = str(role_table)
     if local_pid is not None:
         env["BF1BOT_ALPHA_LOCAL_PID"] = str(local_pid)
     elif mode == "CLIENT" and player_elites:
@@ -627,16 +680,30 @@ def _launch_alpha(exe, args, mode, *, local_pid=None, player_elites=False):
 
 
 def launch_native_client(game, compat, status, args, *, local_pid=None, player_elites=False):
-    if compat["upstream"] == ALPHA5 and compat["capabilities"]["horse_report"]["available"]:
+    if compat["capabilities"]["server_ai"]["available"]:
         exe = _prepare_alpha_client(game, compat, status, local_server=local_pid is not None)
         _launch_alpha(exe, args, "CLIENT", local_pid=local_pid, player_elites=player_elites)
     else:
         os.startfile(str(game / compat["host"]), arguments=args, cwd=str(game))
 
 
+def _copy_alpha_file(source, target):
+    """Stage on the destination volume so a failed copy cannot truncate a live file."""
+    with tempfile.TemporaryDirectory(prefix=".bf1bot-copy-", dir=target.parent) as temp:
+        staged = Path(temp) / target.name
+        shutil.copyfile(source, staged)
+        info = source.stat()
+        os.utime(staged, ns=(info.st_atime_ns, info.st_mtime_ns))
+        os.replace(staged, target)
+
+
 def _link_alpha_files(game, folder, host):
     """Repair only shared, read-only files in a managed Alpha directory."""
-    pending = {}
+    root = folder.parent
+    shared = game if root == game else root / "shared"
+    if root != game and not _safe_entry(shared, directory=True):
+        shared.mkdir()
+    pending, copies = {}, {}
     for name in (host, LSX_FILE, NAV_FILE, "amd_ags_x64.dll", "dbdata.dll", "EAWebKit64.dll",
                  "Engine.BuildInfo_Win64_retail.dll", "Extension.Twinkle.Codec_Win64_retail.dll",
                  "Extension.Twinkle.JavaScriptCore_Win64_retail.dll", "steam_appid.txt", "version.json"):
@@ -646,7 +713,15 @@ def _link_alpha_files(game, folder, host):
                 raise ConfigError(f"独立目录与原版不一致，请检查 {name}。")
             continue
         exists = _safe_entry(target)
-        if not exists or not target.samefile(src):
+        if root != game:
+            # One NTFS copy of each flat dependency for all modes. Map and
+            # asset directories stay on the game volume, behind junctions.
+            cached = shared / name
+            info = src.stat()
+            if (not _safe_entry(cached) or cached.stat().st_size != info.st_size
+                    or cached.stat().st_mtime_ns != info.st_mtime_ns):
+                copies[cached] = info.st_size
+        if not exists or shared / name in copies or not target.samefile(shared / name):
             pending[target] = exists
     if not pending:
         return
@@ -654,23 +729,29 @@ def _link_alpha_files(game, folder, host):
     # Re-extracting the game or copying its directory can break hard links
     # even when the bytes match. Stage links to the verified root first.
     # Keep detached copies on the same volume, including large nav packs.
-    with tempfile.TemporaryDirectory(prefix=".bf1bot-links-", dir=game) as temp:
+    if copies:
+        needed = sum(copies.values())
+        if shutil.disk_usage(shared).free < needed:
+            raise ConfigError(f"exFAT 共享组件需要本机 {shared.anchor} 盘至少 {math.ceil(needed / 2**20)} MB 可用空间。")
+        for cached in copies:
+            _copy_alpha_file(game / cached.name, cached)
+    with tempfile.TemporaryDirectory(prefix=".bf1bot-links-", dir=root) as temp:
         work = Path(temp)
         links = {}
         for target in pending:
             staged = work / target.name
             try:
-                os.link(game / target.name, staged)
+                os.link(shared / target.name, staged)
             except OSError as exc:
                 raise ConfigError(f"无法为 {folder.name} 创建 {target.name} 的硬链接。"
                                   f"请检查磁盘是否支持硬链接及目录写入权限。{exc}") from exc
             links[target] = staged
-        with _replace_managed_files(game, links, pending, work, "修复共享文件") as saved:
+        with _replace_managed_files(root, links, pending, work, "修复共享文件") as saved:
             for target in links:
-                if not _safe_entry(target) or not target.samefile(game / target.name):
+                if not _safe_entry(target) or not target.samefile(shared / target.name):
                     raise ConfigError(f"{folder.name} 中的 {target.name} 关联校验失败。")
             if any(pending.values()):
-                saved.rename(game / ("bf1bot_before_alpha_" + uuid.uuid4().hex))
+                saved.rename(root / ("bf1bot_before_alpha_" + uuid.uuid4().hex))
 
 
 def _prepare_alpha(game, folder, compat, status):
@@ -680,19 +761,32 @@ def _prepare_alpha(game, folder, compat, status):
     if not digest or resolve_compatibility(game) != compat:
         raise ConfigError("优化组件或原版文件已变化，请重新扫描。")
     for name in ("Core", "Data", "Patch", "ModData", status["data_path"]):
-        if not name or "/" in name or not (game / name).is_dir():
+        if not name or "/" in name:
+            continue
+        source = Path(status["path"]) if name.startswith(".bf1bot-profile-") else game / name
+        if not source.is_dir():
             continue
         link = folder / name
         if not os.path.lexists(link):
-            if os.name == "nt":
-                import _winapi
-                _winapi.CreateJunction(str(game / name), str(link))
-            else:
-                link.symlink_to(game / name, target_is_directory=True)
-        if not link.is_dir() or not link.samefile(game / name):
+            # CreateJunction can leave an ordinary directory behind on error.
+            with tempfile.TemporaryDirectory(prefix=".bf1bot-dir-", dir=folder) as temp:
+                staged = Path(temp) / name
+                if os.name == "nt":
+                    import _winapi
+                    _winapi.CreateJunction(str(source), str(staged))
+                else:
+                    staged.symlink_to(source, target_is_directory=True)
+                staged.rename(link)
+        if not link.is_dir() or not link.samefile(source):
             raise ConfigError(f"独立目录的 {name} 已指向其他位置。")
     host = compat["host"]
     _link_alpha_files(game, folder, host)
+    if folder.parent != game:
+        if identify_upstream(folder / LSX_FILE)["kind"] != "lsx":
+            raise ConfigError("本机共享的 2042LSX.dll 与 Alpha 原件不符。")
+        problem = navigation_error(folder / NAV_FILE, compat["upstream"])
+        if problem:
+            raise ConfigError(problem)
     upstream = folder / "bf1bot.dll"
     if not _safe_entry(upstream):
         _atomic_write(upstream, (game / PROXY_FILE).read_bytes())
@@ -729,15 +823,16 @@ def resolve_compatibility(game_dir):
     if result["upstream"] in ALPHAS and result["mode"] == "native":
         if _alpha_source(result["upstream"]):
             for key in ALPHA_FEATURES:
-                features[key] = dict(available=True, reason="", isolated=True, solo_only=result["upstream"] != ALPHA5)
+                features[key] = dict(available=True, reason="", isolated=True, solo_only=result["upstream"] not in ALPHA5_SERIES)
         else:
             problem = _proxy_source()["problem"] or "安装包中的组件不支持 Alpha 单人优化。请完整解压修复包。"
             result["solo_problem"] = problem
             for key in ALPHA_FEATURES:
                 features[key] = dict(available=False, reason=problem)
-    server = result["upstream"] == ALPHA5 and features["test5_ai"].get("isolated") is True
-    features["server_ai"] = dict(available=server, reason="" if server else result.get("solo_problem", "独立服优化需要完整的 MSK v0.5 Alpha 和配套控制台。"))
-    features["horse_report"] = dict(available=server, reason="" if server else "马匹受击修正需要 MSK v0.5 和配套控制台。")
+    server = result["upstream"] in ALPHA5_SERIES and features["test5_ai"].get("isolated") is True
+    features["server_ai"] = dict(available=server, reason="" if server else result.get("solo_problem", "独立服优化需要完整的 MSK Alpha v0.5 / v0.5.1 和配套控制台。"))
+    horse = server and result["upstream"] == ALPHA5
+    features["horse_report"] = dict(available=horse, reason="" if horse else "马匹受击补丁仅用于 MSK v0.5，v0.5.1 已自带修复。")
     features["Count"] = features["bots"]
     for name in TEST5_AI_FIELDS:
         features[name] = features["test5_ai"]
@@ -753,11 +848,11 @@ def resolve_compatibility(game_dir):
         features["EngineProcessors"] = dict(available=False, reason="需要 Alpha 单人或独立服优化。")
     for name in TEST5_LOADOUT:
         features[name] = features["test5_loadout"]
-    if result["upstream"] != ALPHA5:
+    if result["upstream"] not in ALPHA5_SERIES:
         features["ElitePlayers"] = dict(available=False, reason="部署界面直接选精英兵需要 MSK v0.5 和配套优化。")
     for name in TEST5_TUNING:
         features[name] = features["test5_diy"]
-    if result["upstream"] == ALPHA5:
+    if result["upstream"] in ALPHA5_SERIES:
         for name in ALPHA5_CONFLICTS:
             features[name] = dict(available=False, reason="此项只适用于旧版 MSK。")
     for name in BOT_SWITCHES:
@@ -2492,7 +2587,11 @@ def _launch_arguments(game, status, native, *, solo=None):
                         "-Thread.MinFreeProcessorCount 0")
                 args = jobs + (" " + args if args else "")
     if status["profile"]:
-        path = profile_data_path(Path(status["path"]), prepare=True)
+        profile = Path(status["path"])
+        # On exFAT the isolated launcher creates the alias on NTFS beside its own EXE.
+        local_alias = (not profile.name.isascii() and native and alpha_root(game) != game
+                       and (solo is not None or resolve_compatibility(game)["capabilities"]["server_ai"]["available"]))
+        path = profile_data_path(profile, prepare=not local_alias)
         args = f'-dataPath "{path}"' + (" " + args if args else "")
     return status["profile"], args
 
@@ -2520,7 +2619,7 @@ def load_game_config(game_dir, *, compatibility=None, solo=False, server=False):
                 source_dir = folder if _safe_entry(folder / MOD_FILE) else _alpha_seed(game_dir, server)
             mod, maps = source_dir / MOD_FILE, source_dir / MAP_FILE
             text = _game_document(mod.read_bytes()) if _safe_entry(mod) else ""
-            if compat["upstream"] == ALPHA5:
+            if compat["upstream"] in ALPHA5_SERIES:
                 text = _alpha5_text(text)
             config = default_config()
             # Preserve dormant class selections for presets without activating proxy features.
@@ -2532,8 +2631,8 @@ def load_game_config(game_dir, *, compatibility=None, solo=False, server=False):
             config.update(mod_config=parse_mod_config(text), operations=parse_operations(text),
                           map_list=parse_map_list(_read_ini(maps)) if _safe_entry(maps) else {"mode": None})
             if (solo or server) and compat["upstream"] in ALPHAS and source_dir == game_dir:
-                config["mod_config"].update(_initial_solo_settings(text, alpha5=compat["upstream"] == ALPHA5))
-            if (solo or server) and compat["upstream"] == ALPHA5:
+                config["mod_config"].update(_initial_solo_settings(text, alpha5=compat["upstream"] in ALPHA5_SERIES))
+            if (solo or server) and compat["upstream"] in ALPHA5_SERIES:
                 config["mod_config"]["UseDedicatedServer"] = server
                 for name in ("EliteBots", "ElitePlayers"):
                     if config["mod_config"][name] is None:
@@ -2783,7 +2882,7 @@ def _offline_mod_files(archive):
     roots = {(path.parent, version) for version, required in OFFLINE_MOD_REQUIRED.items()
              for path in entries if path.name == required[0] and all(path.parent / name in entries for name in required)}
     if len(roots) != 1:
-        raise ConfigError("压缩包须包含唯一且完整的 v0.3 或 v0.4 测试4 / 测试5 / Alpha 或 v0.5 Alpha 离线模组目录。")
+        raise ConfigError("压缩包须包含唯一且完整的 v0.3 或 v0.4 测试4 / 测试5 / Alpha 或 v0.5 / v0.5.1 Alpha 离线模组目录。")
     root, version = roots.pop()
     allowed = set(OFFLINE_MOD_REQUIRED[version]) | {LSX_FILE}
     if version == V03:
@@ -2826,18 +2925,38 @@ def _test5_defaults(data):
     return _game_document(data, defaults, merge, allowed=allowed)
 
 
+def _managed_relative(game, path):
+    if path.is_relative_to(game):
+        return path.relative_to(game)
+    if path.parent.name not in (ALPHA_SOLO, ALPHA_SERVER, ALPHA_CLIENT) or path.parent.parent != alpha_root(game):
+        raise ConfigError(f"文件不属于当前游戏的独立目录：{path}")
+    return Path(path.parent.name) / path.name
+
+
 @contextmanager
 def _replace_managed_files(game_dir, prepared, before, work, action):
-    # Keep original files on the same volume until all replacements succeed.
+    # Backups use the same relative layout for local and external Alpha modes.
     restored = []
     saved = work / "original"
     saved.mkdir()
     try:
         for target, staged in prepared.items():
-            previous = None
-            if before[target]:
-                previous = saved / target.relative_to(game_dir)
+            relative = _managed_relative(game_dir, target)
+            previous = saved / relative if before[target] else None
+            if previous is not None:
                 previous.parent.mkdir(parents=True, exist_ok=True)
+            if not target.is_relative_to(game_dir):
+                # Cross-volume renames are not atomic. Keep the original in
+                # place until the copy on the destination volume is complete.
+                if previous is not None:
+                    shutil.copyfile(target, previous)
+                if staged is None:
+                    target.unlink()
+                else:
+                    _copy_alpha_file(staged, target)
+                restored.append((target, previous))
+                continue
+            if previous is not None:
                 os.replace(target, previous)
             restored.append((target, previous))
             if staged is not None:
@@ -2850,6 +2969,8 @@ def _replace_managed_files(game_dir, prepared, before, work, action):
             try:
                 if previous is None:
                     target.unlink(missing_ok=True)
+                elif not target.is_relative_to(game_dir):
+                    _copy_alpha_file(previous, target)
                 else:
                     os.replace(previous, target)
             except OSError:
@@ -2866,23 +2987,32 @@ def _replace_managed_files(game_dir, prepared, before, work, action):
 
 
 def _install_import(game_dir, prepared, before, work, version):
-    # Include both incompatible save files in the same rollback transaction as the DLLs.
-    if version == ALPHA5:
+    # Stage every managed copy with the root. Only the v0.4 -> v0.5.x
+    # transition invalidates saves. A patch-level update keeps all progress.
+    upgraded = []
+    if version in ALPHA5_SERIES:
         solo = _alpha_path(game_dir)
         prior = identify_upstream(game_dir / PROXY_FILE)["kind"]
-        local = identify_upstream(solo / "bf1bot.dll")["kind"]
-        if local not in ("missing", *ALPHAS):
-            raise ConfigError("单人目录中的 bf1bot.dll 无法认证，已保留原文件。")
-        if local == ALPHA:
-            source = prepared.get(game_dir / PROXY_FILE, game_dir / PROXY_FILE)
-            staged = work / "solo-upstream.dll"
+        source = prepared.get(game_dir / PROXY_FILE, game_dir / PROXY_FILE)
+        for folder in (solo, _alpha_path(game_dir, server=True), _alpha_path(game_dir, client=True)):
+            target = folder / "bf1bot.dll"
+            local = identify_upstream(target)["kind"]
+            if local in ("missing", version):
+                continue
+            if local not in ALPHAS:
+                raise ConfigError(f"{folder.name} 中的 bf1bot.dll 无法认证，已保留原文件。")
+            if local == ALPHA51:
+                raise ConfigError(f"{folder.name} 已安装 v0.5.1，请使用配套的原包，不能降级。")
+            staged = work / (folder.name + ".dll")
             shutil.copyfile(source, staged)
-            if identify_upstream(staged)["kind"] != ALPHA5:
-                raise ConfigError("单人升级文件与 v0.5 原件不一致。")
-            prepared[solo / "bf1bot.dll"], before[solo / "bf1bot.dll"] = staged, True
-            for name in ("bf1stats.bin", "bf1bot_test5.log"):
-                if _safe_entry(solo / name):
-                    prepared[solo / name], before[solo / name] = None, True
+            prepared[target], before[target] = staged, True
+            upgraded.append(target)
+            archived = ["bf1bot_test5.log"]
+            if local == ALPHA:
+                archived.append("bf1stats.bin")
+            for name in archived:
+                if _safe_entry(folder / name):
+                    prepared[folder / name], before[folder / name] = None, True
         if prior in (ALPHA, TEST4, TEST5) and _safe_entry(game_dir / "bf1stats.bin"):
             prepared[game_dir / "bf1stats.bin"], before[game_dir / "bf1stats.bin"] = None, True
         for root, dedicated in ((game_dir, True), (solo, False)):
@@ -2904,8 +3034,9 @@ def _install_import(game_dir, prepared, before, work, version):
                 identify_host(game_dir / HOSTS[host_family(version)])["kind"] != required_host(version) or
                 version in (TEST5, *ALPHAS) and identify_upstream(game_dir / LSX_FILE)["kind"] != "lsx"):
             raise ConfigError("上游和宿主写入后身份复核失败。")
-        if version == ALPHA5 and local == ALPHA and identify_upstream(solo / "bf1bot.dll")["kind"] != version:
-            raise ConfigError("单人组件写入后身份复核失败。")
+        for target in upgraded:
+            if identify_upstream(target)["kind"] != version:
+                raise ConfigError(f"{target.parent.name} 的 MSK 组件写入后身份复核失败。")
         if version in ALPHAS and resolve_compatibility(game_dir)["mode"] != "native":
             raise ConfigError("导入后 Alpha 配套检查失败。")
         if (version in ALPHAS and any(saved.iterdir())) or (
@@ -2921,7 +3052,7 @@ def import_offline_mod(zip_path, game_dir):
     diagnostics.add_game_dir(game_dir)
     with WRITE_LOCK, diagnostics.Operation("game_import_mod", "validate", game_dir="<GAME_DIR>") as op:
         if not isinstance(zip_path, str) or not zip_path.strip():
-            raise ConfigError("请选择 v0.3 或 v0.4 测试4 / 测试5 / Alpha 或 v0.5 Alpha 原版离线模组压缩包。")
+            raise ConfigError("请选择 v0.3 或 v0.4 测试4 / 测试5 / Alpha 或 v0.5 / v0.5.1 Alpha 原版离线模组压缩包。")
         source = Path(zip_path.strip().strip('"')).expanduser().resolve()
         folder = source.is_dir()
         if folder:
@@ -2982,7 +3113,7 @@ def import_offline_mod(zip_path, game_dir):
                                     continue
                             preserved.append(rel.as_posix())
                             continue
-                        if folder and rel.name == NAV_FILE and exists and version == ALPHA5 and not navigation_error(target, version):
+                        if folder and rel.name == NAV_FILE and exists and version in ALPHA5_SERIES and not navigation_error(target, version):
                             # The existing Alpha navigation file is also hard-linked into the solo folder.
                             preserved.append(target.name)
                             continue
@@ -2996,7 +3127,8 @@ def import_offline_mod(zip_path, game_dir):
                             if version in (TEST5, *ALPHAS) and PurePosixPath(LSX_FILE) not in files:
                                 raise ConfigError(f"{version} 压缩包缺少 {LSX_FILE}。")
                             if family == V04 and exists and entry["kind"] != version:
-                                if entry["kind"] == ALPHA5 or (version not in ALPHAS and (entry["kind"], version) != (TEST4, TEST5)):
+                                if (entry["kind"] == ALPHA51 or (entry["kind"] == ALPHA5 and version != ALPHA51)
+                                        or (version not in ALPHAS and (entry["kind"], version) != (TEST4, TEST5))):
                                     raise ConfigError("不允许用旧版压缩包覆盖当前上游。")
                             elif exists:
                                 preserved.append(target.name)
@@ -3025,7 +3157,7 @@ def import_offline_mod(zip_path, game_dir):
             if problem:
                 raise ConfigError(problem)
             nav = game_dir / NAV_FILE
-            if version == ALPHA5 and nav in prepared and before[nav] and not navigation_error(nav, version):
+            if version in ALPHA5_SERIES and nav in prepared and before[nav] and not navigation_error(nav, version):
                 del prepared[nav], before[nav]
                 preserved.append(NAV_FILE)
             proxy = game_dir / PROXY_FILE
@@ -3038,7 +3170,7 @@ def import_offline_mod(zip_path, game_dir):
             backup = ensure_vanilla_backup(game_dir)
             op.stage = "write"
             previous_build = _install_import(game_dir, prepared, before, work, version)
-        written = sorted(path.relative_to(game_dir).as_posix() for path in prepared)
+        written = sorted(_managed_relative(game_dir, path).as_posix() for path in prepared)
         op.emit("Offline mod imported", renamed=version == V03, files=len(written))
         return dict(game_dir=str(game_dir), files=written, renamed=version == V03, upstream=version, preserved=sorted(set(preserved).difference(written)),
                     vanilla_backup=backup["path"], created_backup=backup["created"], previous_build=previous_build)
@@ -3389,13 +3521,13 @@ def _deploy(config, game_dir, options, *, launch_profile=None, remember=None):
         # Both builds use the same OfflineAI settings, never the same binary.
         headless = options.get("headless", False)
         if headless and (solo or not compat["capabilities"]["UseDedicatedServer"]["available"]):
-            raise ConfigError("独立开服仅支持 MSK v0.5 Alpha。")
+            raise ConfigError("独立开服仅支持 MSK Alpha v0.5 / v0.5.1。")
         server = options.get("alpha_server", headless)
         if server and (not headless or not compat["capabilities"]["server_ai"]["available"]):
             raise ConfigError("独立服优化只能用于配套的 MSK v0.5 独立开服。")
         isolated = solo or server
         config_version = TEST5 if isolated else compat["upstream"]
-        alpha5 = isolated and compat["upstream"] == ALPHA5
+        alpha5 = isolated and compat["upstream"] in ALPHA5_SERIES
         if alpha5:
             config = alpha5_config(config)
         preview = _checked_preview(config, upstream=config_version)
@@ -3427,7 +3559,7 @@ def _deploy(config, game_dir, options, *, launch_profile=None, remember=None):
         if native:
             names = preview["files"].get(NAME_FILE) if compat["capabilities"]["test5_priority"]["available"] else None
             before, desired = _native_files(target, cfg, config, write_config, config_version, names, alpha5=alpha5)
-            if compat["upstream"] == ALPHA5 and (solo or headless):
+            if compat["upstream"] in ALPHA5_SERIES and (solo or headless):
                 # Always enforce the simulation owner, even on a launch with no edits.
                 if MOD_FILE not in before:
                     before.update(_snapshot(target, [MOD_FILE]))
@@ -3541,7 +3673,12 @@ def _deploy(config, game_dir, options, *, launch_profile=None, remember=None):
                 op.stage = "launch"
                 if isolated:
                     exe = _prepare_alpha(game_dir, target, after, current)
-                    _launch_alpha(exe, args, "SERVER" if server else "SOLO")
+                    role_table = None
+                    if current.get("external_six_class") and current.get("path"):
+                        table = Path(current["path"]) / "BF1BotRoleNames.tsv"
+                        if _safe_entry(table):
+                            role_table = table
+                    _launch_alpha(exe, args, "SERVER" if server else "SOLO", role_table=role_table)
                 elif headless:
                     os.startfile(str(game_dir / after["host"]), arguments=args, cwd=str(game_dir))
                 else:
@@ -3641,7 +3778,9 @@ def rollback_backup(game_dir, backup_id, *, alpha_solo=False, alpha_server=False
             if "sha256" in metadata:
                 if any(hashlib.sha256(restore[n]).hexdigest() != metadata["sha256"].get(n) for n in manifest["files"]):
                     raise ConfigError("备份 SHA-256 不符，已停止回退。")
-            if metadata.get("upstream") != compat["upstream"] and ("upstream" in metadata or compat["upstream"] in NATIVE_VERSIONS):
+            same_config = metadata.get("upstream") == ALPHA5 and compat["upstream"] == ALPHA51
+            if (not same_config and metadata.get("upstream") != compat["upstream"]
+                    and ("upstream" in metadata or compat["upstream"] in NATIVE_VERSIONS)):
                 raise ConfigError("备份上游身份与当前目录不符。")
             allowed = {MOD_FILE, MAP_FILE}
             if isolated:
@@ -3659,7 +3798,7 @@ def rollback_backup(game_dir, backup_id, *, alpha_solo=False, alpha_server=False
                 prior = _game_document(restore[MOD_FILE])
                 allowed = GAME_KEYS if isolated else GAME_KEYS_BY_VERSION.get(compat["upstream"], LEGACY_KEYS)
                 merged = _game_document(before[MOD_FILE], prior, lambda text, old: restore_gameplay(text, old, allowed=allowed))
-                if isolated and compat["upstream"] == ALPHA5:
+                if isolated and compat["upstream"] in ALPHA5_SERIES:
                     merged = _game_document(merged, {"UseDedicatedServer": alpha_server}, _update_alpha5)
                 if merged or restore[MOD_FILE] is not None:
                     restore[MOD_FILE] = merged
@@ -4138,6 +4277,8 @@ def inspect_game_dir(game_dir):
             if compat["capabilities"]["test5_ai"]["available"]:
                 run_dir = _alpha_path(game_dir) if compat["upstream"] in ALPHAS else game_dir
                 if compat["upstream"] in ALPHAS:
+                    if run_dir.parent != game_dir:
+                        result["alpha_root"] = str(run_dir.parent)
                     result["solo_backups"] = list_backups(run_dir) if run_dir.is_dir() else []
                 if compat["capabilities"]["server_ai"]["available"]:
                     server_dir = _alpha_path(game_dir, server=True)
@@ -4151,14 +4292,14 @@ def inspect_game_dir(game_dir):
                 mod_path = game_dir / MOD_FILE
                 if _safe_entry(mod_path):
                     gameplay = _game_document(mod_path.read_bytes())
-                    result["native_config"] = parse_mod_config(_alpha5_text(gameplay) if compat["upstream"] == ALPHA5 else gameplay)
+                    result["native_config"] = parse_mod_config(_alpha5_text(gameplay) if compat["upstream"] in ALPHA5_SERIES else gameplay)
                     result["native_switches"] = result["native_config"]["bots_switches"]
                     result["operations"] = parse_operations(gameplay)
                 tweaks = game_dir / TWEAK_FILE
                 text = _read_ini(tweaks) if _safe_entry(tweaks) else ""
                 if compat["capabilities"]["test5_rules"]["available"]:
                     result["legacy_rules"] = test5_legacy_rules(text)
-                    if compat["upstream"] == ALPHA5:
+                    if compat["upstream"] in ALPHA5_SERIES:
                         result["legacy_rules"] = {k: v for k, v in result["legacy_rules"].items() if k not in ALPHA5_CONFLICTS}
                 aa = next((_win32_uint(m[3]) for section, m, _ in _ini_lines(text)
                            if section == "aircraft" and m and m[2].lower() == "aa_acquisition_m"), 800)

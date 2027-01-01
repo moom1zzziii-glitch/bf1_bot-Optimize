@@ -40,8 +40,7 @@ static void t5_open_panel(void) {
 static void t5_server_reset(void) {
   t5_publish_guests(NULL);
   memset(t5_remote,0,sizeof t5_remote);
-  t5_swap=(SeatRequest){0};
-  t5_pending_team.player=0;
+  t5_clear_controls();
   if (t5_panel) {
     InterlockedIncrement(&t5_panel->sequence);
     t5_panel->tick=0;
@@ -67,12 +66,13 @@ static void t5_server_roster(const T5Guests *next,ULONGLONG now) {
       *r=(__typeof__(*r)){.id=g->id,.player=g->player};
     }
     unsigned seat=g->vehicle ? spot_int(g->player+0x1d30) : UINT32_MAX;
+    bool same_body=g->body && r->body==g->body && r->team==g->team;
     if (!r->ticket || r->body!=g->body || r->vehicle!=g->vehicle || r->seat!=seat || r->team!=g->team) {
       r->team=g->team;
       r->ticket=t5_ticket++%0xfffff+1;
       r->body=g->body;
     }
-    if (!seat || !g->vehicle || r->vehicle!=g->vehicle) r->due=0;
+    if (!same_body || !seat || !g->vehicle || r->vehicle!=g->vehicle) r->due=0;
     else if (!r->seat && (t5_priority&T5_SEATS) && t5_drive) r->due=now+t5_driver_delay;
     r->vehicle=g->vehicle;
     r->seat=seat;

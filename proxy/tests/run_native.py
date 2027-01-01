@@ -33,6 +33,8 @@ def main(image=None, offline_pe=None):
                 [] if src.stem in NO_INPUT else [offline_pe if src.stem in PE_ONLY else image])
             print(src.stem, flush=True)
             subprocess.run([exe, *args], cwd=ROOT, check=True)
+            if src.stem == "alpha5_frames":
+                subprocess.run([exe, "--alpha51"], cwd=ROOT, check=True)
     print(f"{len(tests)}/{len(tests)} native fixtures passed")
 
 

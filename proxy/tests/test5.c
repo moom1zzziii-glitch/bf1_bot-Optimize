@@ -77,9 +77,10 @@ static void loadout(BYTE *image,BYTE *original,WCHAR *config,bool sample) {
     players[i][7]=i==2 ? 42 : UINT64_C(0x4246314400000001)+i;
     players[i][0x1c30/8]=UINT64_C(1)<<32;
   }
-  Addr items[]={1}, slot[5]={[4]=(Addr)items}, list[]={UINT64_C(1)<<32,(Addr)slot};
+  Addr mg[3]={[2]=(Addr)elite_primary_paths[ELITE_KIND_SENTRY]};
+  Addr items[]={UINT64_C(1)<<32,(Addr)mg}, slot[5]={[4]=(Addr)(items+1)}, list[]={UINT64_C(1)<<32,(Addr)slot};
   Addr group[3]={[2]=(Addr)(list+1)};
-  Addr kit[12]={[2]=(Addr)"Gameplay/Kits/UKSentry",[6]=(Addr)group};
+  Addr kit[12]={[2]=(Addr)"Gameplay/Kits/UKSentry",[6]=(Addr)group,[10]=(Addr)group};
   Addr teams[13]={[0]=UINT64_C(12)<<32,[7]=(Addr)kit}, rows=(Addr)(teams+1);
   assert(t5_choose(human,2,rows,2)==2);
   assert(t5_choose(p,0,rows,0)==0); /* Only the deployment permission reserves. */
@@ -221,7 +222,16 @@ static void alpha_launch_policy(void) {
   assert(!alpha_command(CLIENT_EXE,CLIENT_CMD JOIN JOIN,L"1"));
   assert(!alpha_command(CLIENT_EXE,CLIENT_CMD LAN_ARGS L" -SyncedGame.AllowClientSideDamageArbitration true",L"1"));
   assert(!alpha_command(SOLO_EXE,SOLO_CMD LAN_ARGS,L"1"));
+  alpha51=true;
+#define DAMAGE51 L" -SyncedGame.AllowClientSideDamageArbitration true"
+  assert(alpha_command(CLIENT_EXE,CLIENT_CMD JOIN LAN_ARGS DAMAGE51,L"1")==ALPHA_GAME);
+  assert(!alpha_command(CLIENT_EXE,CLIENT_CMD JOIN LAN_ARGS EXTRA,L"1"));
   alpha_client=false;
+  assert(alpha_command(SOLO_EXE,SOLO_CMD LAN_ARGS DAMAGE51,L"1")==ALPHA_GAME);
+  alpha_server=true;
+  assert(alpha_command(SERVER_EXE,SERVER_CMD JOBS LAN_ARGS DAMAGE51,L"1")==ALPHA_SERVER);
+  alpha51=alpha_server=false;
+#undef DAMAGE51
 #undef JOIN
 #undef CLIENT_CMD
 #undef CLIENT_EXE

@@ -4126,7 +4126,7 @@ static bool init_paths(void) {
 
 /* Authenticate the file itself while denying replacement until LoadLibrary
    returns. Never infer a supported build from a PE layout or an INI marker. */
-static bool file_matches_sha256(HANDLE f, const char *expected) {
+static bool file_sha256(HANDLE f, char out[65]) {
   LARGE_INTEGER size;
   if (!GetFileSizeEx(f, &size) || size.QuadPart <= 0 || size.HighPart) return false;
   typedef NTSTATUS (WINAPI *HashFn)(BCRYPT_ALG_HANDLE, PUCHAR, ULONG, PUCHAR, ULONG, PUCHAR, ULONG);
@@ -4147,15 +4147,19 @@ static bool file_matches_sha256(HANDLE f, const char *expected) {
   UnmapViewOfFile(bytes);
   if (result < 0) return false;
   static const char hex[] = "0123456789abcdef";
-  for (unsigned i = 0; i < sizeof hash; ++i)
-    if (expected[2*i] != hex[hash[i] >> 4] || expected[2*i+1] != hex[hash[i] & 15]) return false;
-  return expected[64] == '\0';
+  for (unsigned i = 0; i < sizeof hash; ++i) {
+    out[2*i] = hex[hash[i] >> 4];
+    out[2*i+1] = hex[hash[i] & 15];
+  }
+  out[64] = '\0';
+  return true;
 }
 
 static bool host_matches(const char *hash) {
   HANDLE exe = CreateFileW(g_exepath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   if (exe == INVALID_HANDLE_VALUE) return false;
-  bool valid = file_matches_sha256(exe, hash);
+  char actual[65];
+  bool valid = file_sha256(exe, actual) && !strcmp(actual,hash);
   CloseHandle(exe);
   return valid;
 }
@@ -4165,8 +4169,18 @@ static bool legacy_host(void) {
 }
 
 /* Alpha is opt-in per process. The shared game directory is always native.
-   The separate v0.5 LAN client only handles the horse report policy. */
-static bool alpha_ai,alpha5,alpha_server,alpha_client;
+   Select the MSK layout from the verified DLL, never the shared EXE. */
+static bool alpha_ai,alpha5,alpha51,alpha_server,alpha_client;
+#define A5_RVA(v50,v51) (alpha51 ? (v51) : (v50))
+#define A5_PLAYERS A5_RVA(0x75bfb00,0x7522050)
+#define A5_COUNT A5_RVA(0x75b66dc,0x74fe660)
+#define A5_TEAMS A5_RVA(0x75bd2d0,0x751e4b0)
+#define A5_LOCAL_ID A5_RVA(0x7c196d8,0x76f7be0)
+#define A5_BUILT A5_RVA(0x7d021e0,0x7c45d20)
+#define A5_CLASSES A5_RVA(0x78d29e0,0x77182e0)
+#define A5_EQUIPMENT A5_RVA(0x7d1f3b0,0x7c56260)
+#define A5_INPUTS A5_RVA(0x776f360,0x75f9250)
+#define A5_HOST_BASE A5_RVA(0x4efab8,0x469708)
 #define MSK_SITE(test5,alpha,v5) (alpha5 ? (v5) : alpha_ai ? (alpha) : (test5))
 
 /* Only explicitly isolated MSK hosts can load the AI. The dedicated entry
@@ -4233,8 +4247,9 @@ static enum AlphaPhase alpha_command(const WCHAR *exe, const WCHAR *cmd, const W
       continue;
     }
     if (KEY(L"-Network.UseFrameManager") && VALUE(L"true")) continue;
-    if ((KEY(L"-SyncedBFSettings.EnableMapVoting") || KEY(L"-SyncedGame.AllowClientSideDamageArbitration")) &&
-        VALUE(L"false")) continue;
+    if (KEY(L"-SyncedBFSettings.EnableMapVoting") && VALUE(L"false")) continue;
+    if (KEY(L"-SyncedGame.AllowClientSideDamageArbitration") &&
+        (alpha51 ? VALUE(L"true") : VALUE(L"false"))) continue;
     if ((KEY(L"-BFServer.NoInteractivityTimeoutTime") || KEY(L"-BFServer.NoInteractivityPreroundTimeoutTime")) &&
         VALUE(L"0")) continue;
     if (KEY(L"-Thread.ProcessorCount")) {
@@ -4289,10 +4304,13 @@ static bool alpha_host(void) {
     if ((alpha_server && alpha_client) || GetEnvironmentVariableW(L"BF1BOT_ALPHA_SOLO",NULL,0)) return false;
     wcscpy(mode,L"1");
   } else if (GetEnvironmentVariableW(L"BF1BOT_ALPHA_SOLO",mode,ARRAYSIZE(mode))!=1 || mode[0]!=L'1') return false;
-  if (!host_matches(V04_ALPHA_EXE)) return false;
-  alpha_phase=alpha_command(g_exepath,GetCommandLineW(),mode);
+  return host_matches(V04_ALPHA_EXE);
+}
+
+static bool alpha_start_phase(void) {
+  alpha_phase=alpha_command(g_exepath,GetCommandLineW(),L"1");
   wcscpy(wcsrchr(g_logpath,L'\\')+1,L"bf1bot_test5.log");
-  if (alpha_client) plog("Alpha v0.5 LAN client stage=%d",alpha_phase);
+  if (alpha_client) plog("Alpha LAN client stage=%d",alpha_phase);
   else if (alpha_server) plog("Alpha server v5 stage=%s",alpha_phase==ALPHA_SERVER ? "server" : "rejected");
   else plog("Alpha solo v2 stage=%s",alpha_phase==ALPHA_BOOT ? "bootstrap" :
        alpha_phase==ALPHA_GAME ? "client" : "rejected");
@@ -4491,6 +4509,7 @@ static bool apply_test5(HMODULE mod, DWORD size, const WCHAR *config) {
 #include "test5_loadout.inc"
 #include "solo_performance.inc"
 #include "test5_priority.inc"
+#include "role_names.inc"
 #include "test5_rules.inc"
 #include "alpha_layout.inc"
 #include "alpha5_host.inc"
@@ -4539,6 +4558,7 @@ static void start_test5(HMODULE mod) {
     return;
   }
   IMAGE_NT_HEADERS64 nt;
+  if (alpha_ai && !alpha_client) t5_open_roles();
   if (alpha_server) plog("Alpha server v5 stage=module_loaded");
   else if (alpha_ai) plog("Alpha solo v2 stage=module_loaded");
   if (alpha5) {
@@ -4616,18 +4636,28 @@ static void init_mod(void) {
   HANDLE f = CreateFileW(g_modpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                          FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   if (f == INVALID_HANDLE_VALUE) return;
-  alpha5 = alpha_ai && file_matches_sha256(f,V05_ALPHA_DLL);
-  if (same_file(f) || ((alpha_server || alpha_client) && !alpha5) || (!alpha5 && !file_matches_sha256(f, alpha_ai ? V04_ALPHA_DLL : test5 ? V04_TEST5_DLL : V03_DLL))) {
+  char digest[65];
+  if (same_file(f) || !file_sha256(f,digest)) {
     CloseHandle(f);
     return;
   }
-  if (alpha_client) plog("Alpha v0.5 client verified");
+  alpha51 = alpha_ai && !strcmp(digest,V051_ALPHA_DLL);
+  alpha5 = alpha51 || (alpha_ai && !strcmp(digest,V05_ALPHA_DLL));
+  if (((alpha_server || alpha_client) && !alpha5) ||
+      (!alpha5 && strcmp(digest,alpha_ai ? V04_ALPHA_DLL : test5 ? V04_TEST5_DLL : V03_DLL)) ||
+      (alpha_ai && !alpha_start_phase())) {
+    CloseHandle(f);
+    return;
+  }
+  if (alpha51) plog("Alpha v0.5.1 %s verified",alpha_client ? "client" : alpha_server ? "server" : "solo");
+  else if (alpha_client) plog("Alpha v0.5 client verified");
   else if (alpha_server) plog("Alpha v0.5 server verified");
   else if (alpha5) plog("Alpha v0.5 solo verified");
   HMODULE m = LoadLibraryW(g_modpath);
   DWORD err = m ? 0 : GetLastError();
   CloseHandle(f);
-  if (m && alpha5 && alpha_phase!=ALPHA_SERVER && !alpha_baseline() &&
+  /* v0.5.1 restores native client damage arbitration, including horses. */
+  if (m && alpha5 && !alpha51 && alpha_phase!=ALPHA_SERVER && !alpha_baseline() &&
       (alpha_client || (alpha_phase==ALPHA_GAME && !upstream_only())) &&
       !alpha5_horse_report((Addr)GetModuleHandleW(NULL)))
     plog("alpha5 horse report unavailable: client layout or installation failed");

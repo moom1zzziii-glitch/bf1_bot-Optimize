@@ -46,9 +46,9 @@ function Test-OfflineHost([string]$Dir) {
     return [IO.File]::Exists((Join-Path $Dir 'BF1OFFLINE.exe')) -or [IO.File]::Exists((Join-Path $Dir 'bf1_no_drm.exe'))
 }
 
-function Get-OfflineCompatibility([string]$Dir) {
+function Get-OfflineCompatibility([string]$Dir, [string]$AlphaSource = $AlphaOriginal) {
     $original = @()
-    if ($AlphaOriginal) { $original += $AlphaOriginal }
+    if ($AlphaSource) { $original += $AlphaSource }
     $identity = & $python -I -B -X utf8 (Join-Path $PackageRoot "gui\compatibility.py") $Dir @original
     if ($LASTEXITCODE -ne 0) { throw "上游和宿主身份检查失败。" }
     return ($identity | ConvertFrom-Json)
@@ -302,7 +302,7 @@ function Find-OriginalEntry([string]$Dir, [string]$Expected, [string]$Build, [st
     $sources = [Collections.Generic.List[string]]::new()
     if ($Original) {
         $sources.Add($Original)
-    } else {
+    } elseif ($Expected) {
         foreach ($file in (Get-ChildItem -LiteralPath $Dir -File -Filter 'dinput8*' -Force)) {
             if ($file.Name -ne 'dinput8.dll') { $sources.Add($file.FullName) }
         }
@@ -324,6 +324,9 @@ function Find-OriginalEntry([string]$Dir, [string]$Expected, [string]$Build, [st
             return $candidate.FullName
         }
     }
+    if (-not $Expected -and ($NonInteractive -or $Original)) {
+        throw "无法确认 Alpha 版本。请从已支持的 MSK Alpha 原包恢复 dinput8.dll，或指定 -AlphaOriginal。"
+    }
     if ($NonInteractive -or $Original) {
         throw "缺少可验证的 $Build 原版 dinput8.dll。请从 MSK $Build 原包完整解压，再双击一键安装。所需 SHA-256 为 $Expected"
     }
@@ -335,7 +338,7 @@ function Find-OriginalEntry([string]$Dir, [string]$Expected, [string]$Build, [st
         $dialog.Filter = "MSK $Build 原版|dinput8.dll;bf1bot.dll|DLL 文件|*.dll"
         if ($dialog.ShowDialog() -ne 'OK') { throw '已取消选择原件，保留现有文件。' }
         $item = Get-BackupItem $dialog.FileName
-        if (-not $item -or (Get-PatchFileSha256 $item.FullName) -ne $Expected) {
+        if (-not $item -or ($Expected -and (Get-PatchFileSha256 $item.FullName) -ne $Expected)) {
             throw "所选文件与 $Build 原版不符，保留现有文件。所需 SHA-256 为 $Expected"
         }
         return $item.FullName
@@ -346,7 +349,7 @@ function Install-Alpha([string]$Dir, $Info) {
     $entry = Join-Path $Dir 'dinput8.dll'
     $bot = Join-Path $Dir 'bf1bot.dll'
     $restoreEntry = $Info.dinput8.kind -ne $Info.alpha_version
-    $archiveBot = $Info.bf1bot.kind -in @('v0.3','v0.4-test4','v0.4-test5','v0.4-alpha','v0.5-alpha')
+    $archiveBot = $Info.bf1bot.kind -in @('v0.3','v0.4-test4','v0.4-test5','v0.4-alpha','v0.5-alpha','v0.5.1-alpha')
     if (-not $restoreEntry -and -not $archiveBot) {
         if ($Info.mode -ne 'native') { throw $Info.reason }
         return
@@ -365,6 +368,10 @@ function Install-Alpha([string]$Dir, $Info) {
         }
         $source = if ($Info.bf1bot.kind -eq $Info.alpha_version) { $bot } else {
             Find-OriginalEntry $Dir $Info.alpha_hash 'Alpha' $AlphaOriginal
+        }
+        if (-not $Info.alpha_version) {
+            $Info = Get-OfflineCompatibility $Dir $source
+            if (-not $Info.alpha_version) { throw '所选 DLL 不属于已支持的 MSK Alpha 原包，已保留现有文件。' }
         }
     }
     $id = [Guid]::NewGuid().ToString('N')
@@ -613,7 +620,7 @@ $version = [IO.File]::ReadAllText((Join-Path $PackageRoot "VERSION")).Trim()
 $patchCount = $packageInfo.BaselineCount
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host "  BF1BOT AI 补丁 v$version 一键安装程序" -ForegroundColor Cyan
-Write-Host "  MSK v0.4 / v0.5 Alpha 单人优化与好友联机 | 测试5 人机优化 | 旧版升级自动备份" -ForegroundColor Cyan
+Write-Host "  MSK v0.4 / v0.5 / v0.5.1 Alpha 单人优化与好友联机 | 测试5 人机优化 | 旧版升级自动备份" -ForegroundColor Cyan
 Write-Host "======================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -664,13 +671,13 @@ if ([string]::IsNullOrWhiteSpace($targetDir) -or -not (Test-Path -LiteralPath $t
 if (-not (Test-OfflineHost $targetDir)) {
     & $operationLog "executable_missing" 1
     Write-Err "[错误] 所选目录中未找到 BF1OFFLINE.exe 或 bf1_no_drm.exe：$targetDir"
-    Write-Err "请确认你选择的是已安装 BF1BOT v0.3 或 v0.4 测试4 / 测试5 / Alpha、v0.5 Alpha 的战地1根目录。"
+    Write-Err "请确认你选择的是已安装 BF1BOT v0.3 或 v0.4 测试4 / 测试5 / Alpha、v0.5 / v0.5.1 Alpha 的战地1根目录。"
     exit 1
 }
 
 # Only offer options supported by the selected installation, including manual selection.
 $selection = if ($targetDir -eq $detected) { $detectedCompat } else { Get-OfflineCompatibility $targetDir }
-if ($selection.alpha_assets -or $selection.test5_assets -or $selection.upstream -in @('v0.4-test4','v0.4-test5','v0.4-alpha','v0.5-alpha')) {
+if ($selection.alpha_assets -or $selection.test5_assets -or $selection.upstream -in @('v0.4-test4','v0.4-test5','v0.4-alpha','v0.5-alpha','v0.5.1-alpha')) {
     if ($setScore) { Write-Warn "征服基础分 $ConquestTargetScore 未应用。当前版本保留 MSK 的计分设置。" }
     if ($Elite) { Write-Info "已跳过 v0.3 玩家精英包。Alpha 单人和测试5 使用地图内置人机精英兵。" }
     $setScore = $false
@@ -772,10 +779,11 @@ try {
     if ($compat.alpha_assets -ne $selection.alpha_assets -or $compat.test5_assets -ne $selection.test5_assets -or $compat.upstream -ne $selection.upstream) {
         throw "选择目录后 MSK 版本已改变，请重新运行安装程序。"
     }
-    if ($compat.hosts.'v0.4'.kind -eq 'v0.4-alpha' -or $compat.upstream -in @('v0.4-alpha','v0.5-alpha')) {
+    if ($compat.hosts.'v0.4'.kind -eq 'v0.4-alpha' -or $compat.upstream -in @('v0.4-alpha','v0.5-alpha','v0.5.1-alpha')) {
         if (-not $compat.alpha_assets) { throw $compat.alpha_problem }
         if ($Test5AI) { throw "Alpha 不能加载测试5 专属优化。请使用一键安装的默认选项。" }
         Install-Alpha $targetDir $compat
+        if (-not $compat.alpha_version) { $compat = Get-OfflineCompatibility $targetDir }
         & $python -I -B -X utf8 (Join-Path $PackageRoot "gui\server.py") --prepare-alpha-solo --game-dir $targetDir
         if ($LASTEXITCODE -ne 0) { throw "Alpha 安装未完成。请按上方提示处理后，重新运行一键安装。" }
         Save-GameSelection
@@ -783,7 +791,7 @@ try {
         if ($compat.game_build -match '^[0-9]+$' -and $compat.game_build -ne '5161504') {
             Write-Host "游戏版本标记为 $($compat.game_build)，MSK Alpha 适配 5161504。若出现发行平台提示，请按「新手请先看」排查。" -ForegroundColor Yellow
         }
-        Write-Info "在控制台选「单人离线」即可游玩。人机调校、医疗补给和精英兵在「战斗与人机」。v0.5 另可选「独立开服」使用服务端优化。"
+        Write-Info "在控制台选「单人离线」即可游玩。人机调校和精英兵在「战斗与人机」。v0.5 和 v0.5.1 另可选「独立开服」使用服务端优化。"
         & $operationLog "completed" 0
         exit 0
     }

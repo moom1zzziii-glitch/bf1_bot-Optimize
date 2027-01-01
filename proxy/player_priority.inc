@@ -100,6 +100,7 @@ typedef struct {
   Addr player, vehicle, seats, bot;
   unsigned from, to,team;
   ULONGLONG expires, retry_at;
+  Addr player_body,bot_body;
 } SeatRequest;
 static SeatRequest seat_request;
 static SeatRequest mounted_yield;

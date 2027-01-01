@@ -27,7 +27,8 @@ def pair(upstream, entry, neighbor, mismatch=False, nav_error=None, rev=2):
 with patch.object(e,"_alpha_source",return_value="fixture"):
     solo=pair(c.ALPHA,c.ALPHA,"missing")
     solo5=pair(c.ALPHA5,c.ALPHA5,"missing")
-print(json.dumps(dict(alphaSolo=solo,alpha5=solo5,schema=e.get_schema(), equipment=e.load_equipment_catalog(),
+    solo51=pair(c.ALPHA51,c.ALPHA51,"missing")
+print(json.dumps(dict(alphaSolo=solo,alpha5=solo5,alpha51=solo51,schema=e.get_schema(), equipment=e.load_equipment_catalog(),
     presets=[e._preset(e.PRESETS / (key + ".json"), key, True) for key in e.BUILTINS],
     external_pack=[e.SIX_CLASS_DEPLOY, "LocalMod1", "LocalMod2", "LocalMod3", "LocalMod4", "LocalMod5"],
     alpha=pair(c.ALPHA,c.ALPHA,"missing"), legacy=pair(c.V03,"proxy",c.V03), native=pair(c.V04,c.TEST4,"missing"),
@@ -342,8 +343,8 @@ test("Alpha refuses an incomplete solo package while keeping native hosting avai
   ui.close();
 });
 
-test("Alpha v0.5 exposes executable controls and submits both simulation drafts independently", async () => {
-  const ui = page("alpha5");
+for (const build of ["alpha5", "alpha51"]) test(build + " exposes executable controls and submits both simulation drafts independently", async () => {
+  const ui = page(build);
   ui.state.solo_config = structuredClone(ui.state.config);
   ui.state.server_config = structuredClone(ui.state.config);
   ui.inspect.server_report = {damage_log:"服务端输出 150%", loadout_log:"服务端拦截绊雷", cavalry_log:"骑兵记录 2"};
@@ -409,6 +410,21 @@ test("Alpha v0.5 exposes executable controls and submits both simulation drafts 
   ui.close();
 });
 
+test("Alpha v0.5.1 missing MapList keeps match settings editable and skips preset rotations", async () => {
+  const ui = page("alpha51");
+  ui.state.solo_config = structuredClone(ui.state.config);
+  ui.state.solo_config.map_list.mode = null;
+  ui.state.server_config = structuredClone(ui.state.config);
+  await ui.start();
+  assert.match(ui.el("mapFields").textContent, /没有可编辑的 MapList/);
+  assert.equal(ui.run('supported("mod_config.match_mode")'), true);
+  ui.run("applyPreset({id:'custom',name:'Example',config:{...app.config,map_list:{mode:'Rush0'}}})");
+  assert.equal(ui.run("app.config.map_list.mode"), null);
+  await ui.click("playServer");
+  assert.equal(ui.run('supported("map_list.mode")'), true);
+  ui.close();
+});
+
 test("Alpha v0.5 player deployment stays independent from bots and remote servers", async () => {
   const ui = page("alpha5", url => {
     if (url === "/api/game/join") return response({launched:true});
@@ -445,8 +461,8 @@ test("Alpha v0.5 player deployment stays independent from bots and remote server
   ui.close();
 });
 
-test("Alpha v0.5 separates solo, native hosting and headless startup", async () => {
-  const ui = page("alpha5", (url, body) => {
+for (const build of ["alpha5", "alpha51"]) test(build + " separates solo, native hosting and headless startup", async () => {
+  const ui = page(build, (url, body) => {
     if (url === "/api/game/server-controls") return response({pid:42, players:[{slot:9,team:1,ticket:16,actions:[1]}]});
     if (url === "/api/game/join-local") return response({launched:true});
   });
@@ -454,14 +470,21 @@ test("Alpha v0.5 separates solo, native hosting and headless startup", async () 
   ui.state.server_config = structuredClone(ui.state.config);
   Object.assign(ui.state.server_config.mod_config, {bots:87, EliteBots:true, HorseAimPercent:74, EngineProcessors:12});
   ui.state.solo_config.mod_config.bots=63;
+  ui.inspect.solo_backups = [
+    {id:"old",upstream:"v0.5-alpha",files:["config.txt","bf1bot_names.txt"],absent:["bf1bot_tweaks.ini"]},
+    {id:"wrong",upstream:"v0.4-alpha",files:["config.txt"],absent:[]},
+    {id:"unsafe",upstream:"v0.5-alpha",files:["dinput8.dll"],absent:[]}
+  ];
   await ui.start();
-  assert.equal(ui.el("upstream").textContent, "v0.5 Alpha");
+  assert.deepEqual(ui.el("backupsList").querySelectorAll("button").map(n => n.disabled), [false,true,true]);
+  assert.equal(ui.el("upstream").textContent, build === "alpha51" ? "v0.5.1 Alpha" : "v0.5 Alpha");
   assert.equal(ui.el("playServer").hidden, false);
   assert.equal(ui.el("equipment").hidden, false);
   await ui.click("playHost");
   await ui.preview();
   assert.equal(ui.el("dedicatedHint").hidden, false);
   assert.match(ui.el("launchCommand").textContent, /BF1BOT_Alpha_Client/);
+  assert.match(ui.el("compatNotice").textContent, build === "alpha51" ? /MSK 原生处理/ : /已启用马匹受击修正/);
   assert.equal(ui.run('supported("mod_config.UseDedicatedServer")'), true);
   await ui.click("playServer");
   assert.equal(ui.el("serverGuide").hidden, false);
@@ -556,6 +579,16 @@ test("Alpha friends mode keeps join separate from deployment and clears the laun
   await ui.click("btnDeployLaunch");
   assert.equal(ui.count("/api/game/join"),1);
   assert.deepEqual(ui.body("/api/game/join"), {game_dir:"fixture", profile:external, address:"192.168.1.2:25200"});
+  for (const bad of ["https://example.org", "a..b", "x.example:0", "-a.example", "x.example:65536", "a.b/path", "a.123"]) {
+    await ui.input(ui.el("friendAddress"), bad);
+    assert.equal(ui.el("btnDeployLaunch").disabled, true, bad);
+  }
+  await ui.input(ui.el("friendAddress"), "战地.example");
+  assert.match(ui.el("launchCommand").textContent, /xn--.+\.example:25200/);
+  await ui.input(ui.el("friendAddress"), "BF1.example.org：25321");
+  assert.equal(ui.count("/api/game/join"), 1);
+  await ui.click("btnDeployLaunch");
+  assert.deepEqual(ui.body("/api/game/join"), {game_dir:"fixture", profile:external, address:"bf1.example.org:25321"});
   assert.equal(ui.count("/api/deploy-and-launch") + ui.count("/api/game-dir/deploy"),0);
   await ui.click("playSolo");
   assert.doesNotMatch(ui.el("launchCommand").textContent, /ServerIp/);

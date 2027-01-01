@@ -17,6 +17,36 @@ from tests.navigation_fixture import navigation_pack
 
 
 class ConfigSourceTests(unittest.TestCase):
+    def test_role_table_is_scoped_to_this_offline_simulation_only(self):
+        table = self.game / "ModData/Custom/BF1BotRoleNames.tsv"
+        key = "BF1BOT_ALPHA_ROLE_TABLE"
+        exe = self.game / "bf1_no_drm.exe"
+        with patch.object(engine.os, "environ", {key: "stale"}), patch.object(engine.subprocess, "Popen") as spawn:
+            for mode in ("SOLO", "SERVER", "CLIENT"):
+                engine._launch_alpha(exe, "", mode, role_table=table)
+                self.assertEqual(spawn.call_args.kwargs["env"].get(key), None if mode == "CLIENT" else str(table))
+                engine._launch_alpha(exe, "", mode)
+                self.assertNotIn(key, spawn.call_args.kwargs["env"])
+
+    def test_launcher_missing_only_does_not_upgrade_or_launch(self):
+        compat = {"mode": "native", "upstream": engine.ALPHA51,
+                  "capabilities": {"test5_ai": {"available": True}}}
+        solo = engine._alpha_path(self.game, create=True)
+        for name in ("config.txt", "dinput8.dll", "bf1bot.dll"):
+            (solo / name).write_bytes(b"original")
+        with (patch.object(engine, "resolve_compatibility", return_value=compat),
+              patch.object(engine, "_alpha_source", return_value="new"),
+              patch.object(engine, "install_alpha_solo") as install,
+              patch.object(engine.subprocess, "Popen") as launch):
+            self.assertEqual(engine.setup_offline_solo(self.game, missing_only=True), "existing")
+            with self.assertRaisesRegex(engine.ConfigError, "不能直接覆盖"):
+                engine.setup_offline_solo(self.game, missing_only=False)
+            (solo / "bf1bot.dll").unlink()
+            with self.assertRaisesRegex(engine.ConfigError, "未完成"):
+                engine.setup_offline_solo(self.game, missing_only=True)
+            install.assert_not_called()
+            launch.assert_not_called()
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -113,6 +143,66 @@ class ConfigSourceTests(unittest.TestCase):
             engine._link_alpha_files(self.game, folder, host)
         self.assertEqual((folder / host).read_bytes(), b"detached")
         self.assertFalse((folder / engine.LSX_FILE).exists())
+
+    def test_exfat_uses_one_local_copy_and_recovers_marked_partial_mode(self):
+        game = self.game
+        root = self.root / "local" / "Alpha" / "disk1"
+        legacy = engine._alpha_path(game, create=True)
+        (legacy / "Core").mkdir()
+        (legacy / "config.txt").write_bytes(b"[Bots]\r\nCount=43\r\n")
+        (legacy / "bf1stats_v2.bin").write_bytes(b"saved")
+        (game / "Core").mkdir()
+        (game / "Core/resource").write_bytes(b"map")
+        proxy = self.root / "proxy.dll"
+        proxy.write_bytes(b"MZ dinput8 proxy attach patch summary: Alpha solo v2")
+        native = b"[Match]\nUseDedicatedServer=1\n[Bots]\nCount=11\n"
+        for name, data in {"bf1_no_drm.exe": b"host", "2042LSX.dll": b"lsx", "dinput8.dll": b"alpha",
+                           "navigation.bf1pack": navigation_pack(3897), "config.txt": native}.items():
+            (game / name).write_bytes(data)
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        with (patch.object(engine, "alpha_root", return_value=root),
+              patch.dict(compatibility.DLL_HASH, {engine.ALPHA51: sha(b"alpha")}),
+              patch.dict(compatibility.HOST_HASH, {engine.ALPHA: sha(b"host")}),
+              patch.object(compatibility, "LSX_HASH", sha(b"lsx")),
+              patch.object(engine, "PROXY_OVERRIDE", proxy),
+              patch.object(engine, "_alpha_source", return_value=sha(proxy.read_bytes())),
+              patch.object(engine, "_copy_alpha_file", wraps=engine._copy_alpha_file) as copy):
+            self.assertEqual(engine.install_alpha_solo(game)["bots"], 43)
+            self.assertEqual(engine.install_alpha_server(game)["bots"], 43)
+            engine._prepare_alpha_client(game, engine.resolve_compatibility(game), {"data_path": ""})
+            (legacy / "config.txt").write_bytes(b"[Bots]\r\nCount=7\r\n")
+            self.assertEqual(engine.install_alpha_solo(game)["bots"], 43)
+            self.assertEqual(copy.call_count, 3)
+            self.assertFalse(any((legacy / "Core").iterdir()))
+            self.assertEqual((root / engine.ALPHA_SOLO / "bf1stats_v2.bin").read_bytes(), b"saved")
+            for role in (engine.ALPHA_SOLO, engine.ALPHA_SERVER, engine.ALPHA_CLIENT):
+                self.assertEqual((root / role / "Core/resource").read_bytes(), b"map")
+                for name in ("bf1_no_drm.exe", engine.NAV_FILE, engine.LSX_FILE):
+                    self.assertTrue((root / role / name).samefile(root / "shared" / name))
+                    self.assertFalse((root / role / name).samefile(game / name))
+            self.assertEqual((game / "dinput8.dll").read_bytes(), b"alpha")
+            self.assertEqual((game / "config.txt").read_bytes(), native)
+
+    def test_exfat_import_failure_restores_root_and_remote_mode(self):
+        work = self.game / "staging"
+        work.mkdir()
+        root = self.root / "local"
+        folder = root / engine.ALPHA_SERVER
+        folder.mkdir(parents=True)
+        targets = [self.game / "dinput8.dll", folder / "bf1bot.dll", folder / "bf1bot_test5.log"]
+        prepared = {}
+        for i, path in enumerate(targets):
+            path.write_bytes(b"previous")
+            staged = work / str(i)
+            staged.write_bytes(b"next")
+            prepared[path] = staged if i < 2 else None
+        with patch.object(engine, "alpha_root", return_value=root):
+            with self.assertRaisesRegex(engine.ConfigError, "已还原"):
+                with engine._replace_managed_files(self.game, prepared, dict.fromkeys(targets, True), work, "导入"):
+                    self.assertEqual(targets[1].read_bytes(), b"next")
+                    self.assertFalse(targets[2].exists())
+                    raise OSError("simulated failure")
+        self.assertTrue(all(p.read_bytes() == b"previous" for p in targets))
 
     def test_alpha5_upgrade_preserves_settings_isolates_progress_and_selects_server(self):
         game, source = self.game, self.root / "MSK"
@@ -243,7 +333,65 @@ class ConfigSourceTests(unittest.TestCase):
             with self.assertRaisesRegex(engine.ConfigError, "旧版"):
                 engine.import_offline_mod(str(source), game)
 
+    def test_server_inherits_rotation_and_names_only_on_first_setup(self):
+        solo = engine._alpha_settings(self.game, alpha5=True)
+        dedicated = engine._alpha_settings(self.game, server=True, alpha5=True)
+        (solo / engine.MAP_FILE).write_bytes(b"MP_Amiens Conquest0 1\r\n")
+        (solo / engine.NAME_FILE).write_bytes(b"Alpha\r\n")
+        engine._alpha_settings(self.game, server=True, alpha5=True)
+        self.assertFalse((dedicated / engine.MAP_FILE).exists())
+        self.assertFalse((dedicated / engine.NAME_FILE).exists())
+
+    def test_alpha51_upgrade_synchronizes_managed_dlls_and_keeps_progress(self):
+        game, source = self.game, self.root / "Alpha 0.5.1"
+        source.mkdir()
+        for folder, dll in ((game, b"v5"), (source, b"v51")):
+            for name, data in {"bf1_no_drm.exe": b"host", "2042LSX.dll": b"lsx",
+                               "dinput8.dll": dll, "navigation.bf1pack": navigation_pack(3897),
+                               "config.txt": b"[Match]\r\nUseDedicatedServer=1\r\n"}.items():
+                (folder / name).write_bytes(data)
+        folders = [engine._alpha_path(game, create=True, **role) for role in ({}, {"server": True}, {"client": True})]
+        for i, folder in enumerate(folders):
+            (folder / "bf1bot.dll").write_bytes(b"v5")
+            (folder / "config.txt").write_bytes(f"[Match]\r\nUseDedicatedServer={int(i>0)}\r\n[Bots]\r\nCount={41+i}\r\n".encode())
+        for folder in [game, *folders]:
+            (folder / "bf1stats.bin").write_bytes(folder.name.encode())
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        with (patch.dict(compatibility.DLL_HASH, {engine.ALPHA5:sha(b"v5"), engine.ALPHA51:sha(b"v51")}),
+              patch.dict(compatibility.HOST_HASH, {engine.ALPHA:sha(b"host")}),
+              patch.object(compatibility, "LSX_HASH", sha(b"lsx"))):
+            self.assertEqual(compatibility.installation_info(source)["alpha_version"], engine.ALPHA51)
+            (folders[-1] / "bf1bot.dll").write_bytes(b"unknown")
+            with self.assertRaisesRegex(engine.ConfigError, "无法认证"):
+                engine.import_offline_mod(str(source), game)
+            self.assertEqual((game / "dinput8.dll").read_bytes(), b"v5")
+            self.assertEqual((folders[0] / "bf1bot.dll").read_bytes(), b"v5")
+            (folders[-1] / "bf1bot.dll").write_bytes(b"v5")
+            imported = engine.import_offline_mod(str(source), game)
+            saved = Path(imported["previous_build"])
+            self.assertEqual((saved / "dinput8.dll").read_bytes(), b"v5")
+            for i, folder in enumerate(folders):
+                self.assertEqual((saved / folder.name / "bf1bot.dll").read_bytes(), b"v5")
+                self.assertEqual((folder / "bf1bot.dll").read_bytes(), b"v51")
+                self.assertIn(f"Count={41+i}".encode(), (folder / "config.txt").read_bytes())
+            for folder in [game, *folders]:
+                self.assertEqual((folder / "bf1stats.bin").read_bytes(), folder.name.encode())
+            self.assertIsNone(engine.import_offline_mod(str(source), game)["previous_build"])
+            (source / "dinput8.dll").write_bytes(b"v5")
+            with self.assertRaisesRegex(engine.ConfigError, "不允许用旧版"):
+                engine.import_offline_mod(str(source), game)
+            (source / "dinput8.dll").write_bytes(b"unknown")
+            self.assertIsNone(compatibility.installation_info(source)["alpha_hash"])
+            selected = compatibility.installation_info(source, game / "dinput8.dll")
+            self.assertEqual(selected["alpha_hash"], sha(b"v51"))
+
     def test_alpha5_all_supported_fields_survive_both_hosts_and_rollback(self):
+        self.check_alpha5_settings(engine.ALPHA5)
+
+    def test_alpha51_all_supported_fields_survive_both_hosts_and_rollback(self):
+        self.check_alpha5_settings(engine.ALPHA51)
+
+    def check_alpha5_settings(self, version):
         game = self.game
         for name, data in {"bf1_no_drm.exe": b"host", "2042LSX.dll": b"lsx", "dinput8.dll": b"v5",
                            "navigation.bf1pack": navigation_pack(3897),
@@ -252,17 +400,20 @@ class ConfigSourceTests(unittest.TestCase):
         proxy = self.root / "proxy.dll"
         proxy.write_bytes(b"MZ dinput8 proxy attach patch summary: Alpha v0.5 solo verified "
                           b"Alpha v0.5 server verified Alpha v0.5 client verified giant=%u loadout=%u cavalry=%u "
-                          b"alpha5 sight trigger=%ld team_hook=%u smoke_hook=%u alpha5 player_elite stage=ready")
+                          b"alpha5 sight trigger=%ld team_hook=%u smoke_hook=%u alpha5 player_elite stage=ready "
+                          b"Alpha v0.5.1 %s verified")
         sha = lambda data: hashlib.sha256(data).hexdigest()
-        with (patch.dict(compatibility.DLL_HASH, {engine.ALPHA5:sha(b"v5")}),
+        with (patch.dict(compatibility.DLL_HASH, {version:sha(b"v5")}),
               patch.dict(compatibility.HOST_HASH, {engine.ALPHA:sha(b"host")}),
               patch.object(compatibility, "LSX_HASH", sha(b"lsx")),
               patch.object(engine, "PROXY_OVERRIDE", proxy),
-              patch.object(engine, "_alpha_source", return_value=sha(proxy.read_bytes())),
+              patch.object(engine, "_proxy_product_version", return_value=engine.RELEASE_VERSION.removeprefix("v")),
               patch.object(engine.subprocess, "Popen", side_effect=AssertionError("unexpected launch"))):
             httpd = self.serve(game_dir=str(game))
             compat = engine.resolve_compatibility(game)
             caps = compat["capabilities"]
+            self.assertEqual(compat["upstream"], version)
+            self.assertEqual(caps["horse_report"]["available"], version == engine.ALPHA5)
             self.assertEqual({k for k in engine.OFFLINE_FIELDS if not caps[k]["available"]}, engine.ALPHA5_CONFLICTS)
             self.assertTrue(engine.load_game_config(game, solo=True)["config"]["mod_config"]["ElitePlayers"])
             self.assertTrue(engine.load_game_config(game, server=True)["config"]["mod_config"]["ElitePlayers"])

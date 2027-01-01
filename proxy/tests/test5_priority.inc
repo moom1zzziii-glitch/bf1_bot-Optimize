@@ -77,6 +77,10 @@ static void deploy_elite(Addr player,WCHAR *config) {
   Addr kit[12]={[2]=(Addr)"Gameplay/Kits/UKSentry_Operation2_Kaiserschlacht",[6]=(Addr)group},role[12]={0};
   Addr teams[13]={[0]=UINT64_C(12)<<32,[7]=(Addr)kit},rows=(Addr)(teams+1);
   Addr asset[26]={[2]=(Addr)elite_primary_paths[0]},result[12]={[1]=(Addr)asset};
+  Addr listed[3]={[2]=(Addr)elite_primary_paths[0]};
+  Addr allowed[]={UINT64_C(1)<<32,(Addr)listed},gun[5]={[4]=(Addr)(allowed+1)};
+  Addr table[]={UINT64_C(1)<<32,(Addr)gun},primary_group[3]={[2]=(Addr)(table+1)};
+  kit[10]=(Addr)primary_group;
   KitFixture f={.rows=rows,.result=(Addr)result,.ordinary=1};
   t5_set_role=restore_role;
   Addr body[300]={0},component[256]={0},primary[86]={0},first=(Addr)primary;
@@ -589,11 +593,21 @@ static void priority(BYTE *image,BYTE *original,WCHAR *config,bool sample) {
   t5_seat(p,v,2,100);
   assert(spot_int(p+0x1d30)==0 && !t5_swap.vehicle); /* opposing passenger */
   transfer(q,2);
+  *(Addr *)(p+0x1d18)=p+0x400;
+  t5_seat(p,v,2,150);
+  assert(spot_int(p+0x1d30)==0 && !t5_swap.vehicle && !leave_count); /* detached bot */
+  *(Addr *)(q+0x1d18)=q+0x400;
   t5_seat(p,v,2,200);
   assert(spot_int(p+0x1d30)==1 && spot_int(q+0x1d30)==0 && !t5_swap.vehicle && !leave_count);
   vehicle[0x1c8/8]=(Addr)(seats+2);
   t5_seat(p,v,1,300);
   assert(leave_count==1 && t5_swap.vehicle==v);
+  SeatRequest pending=t5_swap;
+  *(Addr *)(q+0x1d18)=q+0x408;
+  t5_seat(p,v,0,310);
+  assert(!t5_swap.vehicle && chairs[0][0xa8/8]==q && chairs[1][0xa8/8]==p);
+  *(Addr *)(q+0x1d18)=q+0x400;
+  t5_swap=pending;
   chairs[0][0xa8/8]=0;
   *(Addr *)(q+0x1d38)=0;
   t5_seat(p,v,0,400);
@@ -604,6 +618,10 @@ static void priority(BYTE *image,BYTE *original,WCHAR *config,bool sample) {
   assert(enter(p,v,2));
   t5_vacancy(p,v,600);
   assert(t5_driver.due==2100 && !chairs[0][0xa8/8]);
+  *(Addr *)(q+0x1d18)=0;
+  t5_takeover(p,v);
+  assert(!chairs[0][0xa8/8]);
+  *(Addr *)(q+0x1d18)=q+0x400;
   t5_takeover(p,v);
   assert(chairs[0][0xa8/8]==q && chairs[2][0xa8/8]==p);
   t5_vacancy(p,0,2200);

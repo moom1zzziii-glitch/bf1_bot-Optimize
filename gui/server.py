@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
 from string import ascii_uppercase
 import subprocess
 import sys
@@ -87,7 +88,7 @@ class LocalServer(ThreadingHTTPServer):
             directory = self.game_dir if game_dir is None else game_dir
             source = self.config_source if config_source is None and directory == self.game_dir else config_source
             key = self.launch_profile if launch_profile is None else launch_profile
-            if directory and directory != self.game_dir and launch_profile is None:
+            if directory and self.game_dir and directory != self.game_dir and launch_profile is None:
                 key = "none" if engine.active_upstream(directory) in engine.NATIVE_VERSIONS else "auto"
             if not engine.is_valid_launch_profile_key(key):
                 raise engine.ConfigError("未知的启动方案")
@@ -722,14 +723,14 @@ class Handler(BaseHTTPRequestHandler):
             upstream = engine.active_upstream(game) if game else None
             server = body.get("alpha_server") is True
             solo = body.get("alpha_solo") is True
-            if server and (upstream != engine.ALPHA5 or solo):
-                raise HTTPError(400, "独立服优化仅适用于 v0.5 Alpha。")
+            if server and (upstream not in engine.ALPHA5_SERIES or solo):
+                raise HTTPError(400, "独立服优化仅适用于 Alpha v0.5 / v0.5.1。")
             isolated = (server or solo) and upstream in engine.ALPHAS
             config = _required(body, "config")
-            if isolated and upstream == engine.ALPHA5:
+            if isolated and upstream in engine.ALPHA5_SERIES:
                 config = engine.alpha5_config(config)
             result = engine.preview_config(config, upstream=engine.TEST5 if isolated else upstream)
-            if result["valid"] and isolated and upstream == engine.ALPHA5:
+            if result["valid"] and isolated and upstream in engine.ALPHA5_SERIES:
                 files = result["files"]
                 files[engine.MOD_FILE] = engine._update_alpha5(files[engine.MOD_FILE], {"UseDedicatedServer": server})
             if not result["valid"]:
@@ -852,14 +853,15 @@ def _process_image(kernel, pid):
 
 def _launch_check_warning(message, exc):
     op = diagnostics.Operation("game_launch_check", "launch")
-    op.emit(message, level="WARNING", error_category="io_error", root_cause=str(exc))
-    if sys.stderr is not None:
-        print(message, file=sys.stderr, flush=True)
+    print(message, file=sys.stderr, flush=True)
+    if op.log is not None:
+        op.emit(message, level="WARNING", error_category="io_error", root_cause=str(exc))
 
 
 def _running_game(game, *, strict=False):
     import ctypes
 
+    root = engine.alpha_root(game)
     kernel, entry_type = _launch_windows_api()
     snapshot = kernel.CreateToolhelp32Snapshot(2, 0)  # TH32CS_SNAPPROCESS
     if snapshot == ctypes.c_void_p(-1).value:
@@ -877,7 +879,7 @@ def _running_game(game, *, strict=False):
                         raise
                     _launch_check_warning(f"Windows 无法核对 {entry.exe}（PID {entry.pid}）的安装目录。", exc)
                 else:
-                    if image in (game / entry.exe, game / engine.ALPHA_SOLO / entry.exe, game / engine.ALPHA_CLIENT / entry.exe):
+                    if image in (game / entry.exe, root / engine.ALPHA_SOLO / entry.exe, root / engine.ALPHA_CLIENT / entry.exe):
                         return entry.exe, entry.pid
             found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
         error = ctypes.get_last_error()
@@ -908,7 +910,7 @@ def _game_launch_guard(game, *, strict=False, dedicated=False):
         if error == 183:  # ERROR_ALREADY_EXISTS
             raise HTTPError(409, "此游戏目录已有启动请求正在处理。请等待该请求完成。", stage="launch")
         try:
-            running = _running_game(game / engine.ALPHA_SERVER if dedicated else game, strict=strict)
+            running = _running_game(engine._alpha_path(game, server=True) if dedicated else game, strict=strict)
         except OSError as exc:
             if strict:
                 raise HTTPError(503, "无法核对运行进程，已停止部署。", stage="launch") from exc
@@ -929,20 +931,39 @@ MSK_PORT = 25200
 
 def friend_address(text):
     if not isinstance(text, str):
-        raise HTTPError(400, "请填写房主的 IPv4 地址。")
-    match = re.fullmatch(r"([0-9.]{7,15})(?:[ \t]*[:：][ \t]*([0-9]{1,5}))?", text.strip())
+        raise HTTPError(400, "请填写房主的 IPv4 地址或域名。")
+    match = re.fullmatch(r"([\w.-]{1,254})(?:[ \t]*[:：][ \t]*([0-9]{1,5}))?", text.strip())
     if not match:
-        raise HTTPError(400, "请填写房主 IPv4 或 IPv4:端口，例如 192.168.1.20:25200。")
-    try:
-        ip = ipaddress.IPv4Address(match[1])
-    except ValueError as exc:
-        raise HTTPError(400, "房主 IPv4 格式不正确，请检查四段数字。") from exc
-    if ip.packed[0] in (0, 127) or ip.packed[0] >= 224:
-        raise HTTPError(400, "请填写好友实际使用的 IPv4 地址。")
+        raise HTTPError(400, "请填写 IPv4 或域名，可附端口，例如 bf1.example.com:25200。")
     port = int(match[2]) if match[2] else MSK_PORT
     if not 1 <= port <= 65535:
         raise HTTPError(400, "端口必须在 1 到 65535 之间。")
-    return f"{ip}:{port}"
+    host = match[1]
+    if re.fullmatch(r"[0-9.]+", host):
+        try:
+            addresses = [ipaddress.IPv4Address(host)]
+        except ValueError as exc:
+            raise HTTPError(400, "房主 IPv4 格式不正确，请检查四段数字。") from exc
+    else:
+        try:
+            name = host.encode("idna").decode("ascii").lower()
+        except UnicodeError as exc:
+            raise HTTPError(400, "房主域名格式不正确。") from exc
+        labels = name.removesuffix(".").split(".")
+        if (len(name.removesuffix(".")) > 253 or len(labels) < 2
+                or not re.match("[a-z]", labels[-1])
+                or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part) for part in labels)):
+            raise HTTPError(400, "请检查域名，例如 bf1.example.com。")
+        # Resolve again on each join for dynamic DNS. MSK only receives a numeric endpoint.
+        try:
+            records = socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_DGRAM)
+        except socket.gaierror as exc:
+            raise HTTPError(400, "无法将房主域名解析为 IPv4，请检查域名、DNS 或向房主索取 IPv4。") from exc
+        addresses = (ipaddress.IPv4Address(record[4][0]) for record in records)
+    for ip in addresses:
+        if ip.packed[0] not in (0, 127) and ip.packed[0] < 224:
+            return f"{ip}:{port}"
+    raise HTTPError(400, "房主地址没有可用于联机的 IPv4。加入本机独立服请使用专用按钮。")
 
 
 def local_addresses():
@@ -1115,17 +1136,33 @@ def main(argv=None):
                         help="open the console in a standalone desktop window (Edge/Chrome --app)")
     parser.add_argument("--game-dir")
     parser.add_argument("--prepare-alpha-solo", action="store_true", help="仅部署并检查 Alpha 单人优化")
+    parser.add_argument("--offline-solo-setup", choices=("if-missing", "update"),
+                        help="只为 Alpha 单人模式补装或升级优化，保留服务端和客户端")
     parser.add_argument("--set-conquest-target", type=int, metavar="0..100000")
     parser.add_argument("--launch-game", action="store_true", help="使用已部署的设置启动离线游戏")
     parser.add_argument("--proxy-dll", type=Path, help="compiled dinput8.dll to deploy")
     args = parser.parse_args(argv)
+    if args.offline_solo_setup:
+        if not args.game_dir or args.launch_game or args.prepare_alpha_solo:
+            parser.error("--offline-solo-setup requires --game-dir and cannot start a client")
+        try:
+            result = engine.setup_offline_solo(args.game_dir, missing_only=args.offline_solo_setup == "if-missing")
+        except (ValueError, OSError) as exc:
+            print(f"单人优化未就绪。{exc}", file=sys.stderr, flush=True)
+            return 1
+        print("BF1BOT_SOLO=" + result, flush=True)
+        return 0
     if args.prepare_alpha_solo:
         if not args.game_dir or args.launch_game:
             parser.error("--prepare-alpha-solo requires --game-dir and cannot launch the game")
         mode = "单人"
         try:
+            game = Path(args.game_dir).resolve()
+            root = engine.alpha_root(game)
+            if root != game:
+                print(f"检测到 exFAT。独立配置、进度和共享组件保存在 {root}，地图从原游戏盘读取。", flush=True)
             config = engine.install_alpha_solo(args.game_dir)
-            if engine.active_upstream(args.game_dir) == engine.ALPHA5:
+            if engine.active_upstream(args.game_dir) in engine.ALPHA5_SERIES:
                 mode = "独立服"
                 dedicated = engine.install_alpha_server(args.game_dir)
                 print(f"独立服务器优化已准备。人机数量 {dedicated['bots']}，与单人及原生配置分开保存。", flush=True)

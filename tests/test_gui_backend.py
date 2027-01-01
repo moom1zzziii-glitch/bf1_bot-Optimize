@@ -1513,6 +1513,17 @@ class HTTPTests(unittest.TestCase):
                 self.assertEqual(reply["addresses"], ["10.0.1.9:25200"])
             self.assertTrue(submit()["launched"])
             start.assert_called_once_with(str(game/"bf1_no_drm.exe"), arguments="-Client.ServerIp 192.168.8.25:25200", cwd=str(game))
+            record = lambda ip: (server.socket.AF_INET, server.socket.SOCK_DGRAM, 17, "", (ip, 0))
+            real = server.socket.getaddrinfo
+            def resolve(name, port, *args, **kwargs):
+                if name == "bf1.example.org":
+                    self.assertEqual(args, (server.socket.AF_INET, server.socket.SOCK_DGRAM))
+                    return [record("127.0.0.1"), record("10.2.3.4")]
+                return real(name, port, *args, **kwargs)  # HTTPConnection to the local fixture
+            with patch.object(server.socket, "getaddrinfo", resolve):
+                self.assertTrue(submit(address=" BF1.Example.org：25321 ")["launched"])
+            self.assertEqual(start.call_args.kwargs["arguments"], "-Client.ServerIp 10.2.3.4:25321")
+            self.assertNotIn("example.org", self.state_path.read_text(encoding="utf-8").lower())
             frosty_profile(game, "Selected")
             self.httpd.remember(launch_profile="custom:Selected")
             submit(profile="custom:Selected", address=" 10.8.1.9：25321 ")
@@ -1525,7 +1536,28 @@ class HTTPTests(unittest.TestCase):
             (game / "dinput8.dll").write_bytes(b"old")
             (game / "bf1_no_drm.exe").write_bytes(b"old host")
             submit(409, profile="custom:Selected")
-            self.assertEqual(start.call_count, 3)
+            self.assertEqual(start.call_count, 4)
+
+    def test_friend_dns_validates_before_lookup_and_rechecks_each_join(self):
+        with patch.object(server.socket, "getaddrinfo") as dns:
+            for bad in ["https://host.example", "a..b", "x.y/path", "-a.b", "a-.b", "a.123",
+                        "0x7f.0.0.1", "a.example:0", "a.example:65536", "a.example -server",
+                        "a" * 64 + ".example", "1.2.3", "a.example:123&cmd"]:
+                with self.assertRaises(server.HTTPError, msg=bad):
+                    server.friend_address(bad)
+            self.assertEqual(server.friend_address("10.3.2.1"), "10.3.2.1:25200")
+            dns.assert_not_called()
+            dns.side_effect = [[(2, 2, 17, "", (ip, 0))] for ip in
+                               ("192.168.1.6", "10.0.0.5", "127.0.0.1", "0.0.0.0", "224.0.0.1")]
+            self.assertEqual(server.friend_address("战地.example"), "192.168.1.6:25200")
+            self.assertEqual(dns.call_args.args[0], "战地.example".encode("idna").decode())
+            self.assertEqual(server.friend_address("战地.example"), "10.0.0.5:25200")
+            for _ in range(3):
+                with self.assertRaisesRegex(server.HTTPError, "可用于联机"):
+                    server.friend_address("host.example")
+            dns.side_effect = server.socket.gaierror("no A record")
+            with self.assertRaisesRegex(server.HTTPError, "解析为 IPv4"):
+                server.friend_address("host.example")
 
     def test_deploy_and_launch_rechecks_native_pair_and_never_launches_failed_deploy(self):
         game = self.game_dir
@@ -1780,9 +1812,6 @@ with patch.object(server.os, 'startfile', side_effect=AssertionError('duplicate 
         self.assertEqual(list(options["labels"]), list(options["profiles"]))
         self.assertIn(name, options["labels"][key])
         self.assertEqual(options["profiles"][key]["third_party_mods"], ["Other mod"])
-        # A selection made before scanning a game must not follow the user into another game directory.
-        self.assertEqual(options["profile_key"], "auto")
-        options = self.request("POST", options_route, {"profile": key})
         self.assertEqual(options["profile"], options["profiles"][key])
         self.assertTrue(options["profile"]["ready"])
         self.assertEqual(self.request("POST", options_route, {"profile": "custom:Default"})["profile_key"], "custom:Default")
@@ -1831,7 +1860,7 @@ with patch.object(server.os, 'startfile', side_effect=AssertionError('duplicate 
         digest = hashlib.sha256((files / engine.PATCH_FILE).read_bytes()).hexdigest()
         write_text(root / "manifest.json", json.dumps({"files": {"files/" + engine.PATCH_FILE: digest}}))
         with (patch.object(engine, "REPO", root), patch.object(engine, "PATCHES", files),
-              patch.object(engine, "USER_DATA", self.state_path.parent / "local"), patch.object(engine, "PACKAGED", True)):
+              patch.object(engine, "PACKAGED", True), patch.object(engine, "USER_DATA", self.state_path.parent / "account")):
             initial = self.request("GET", "/api/state")
             self.assertEqual(initial["config_source"], "package_defaults")
             self.assertEqual(initial["config"]["weapon_extensions"], {"corridor_roof_guard": True})
@@ -1840,6 +1869,8 @@ with patch.object(server.os, 'startfile', side_effect=AssertionError('duplicate 
             self.assertEqual(saved["config_source"], "repo")
             self.assertEqual(saved["config"]["weapon_extensions"], {})
             self.assertTrue(server._stored_state(self.state_path)["package_saved"])
+            self.assertTrue((engine.USER_DATA / "files" / engine.PATCH_FILE).is_file())
+            self.assertEqual(hashlib.sha256((files / engine.PATCH_FILE).read_bytes()).hexdigest(), digest)
 
     def test_conquest_export_preference(self):
         path = self.state_path.parent / "BF1BotPatch" / "conquest-target.txt"

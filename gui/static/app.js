@@ -431,11 +431,11 @@ function supported(path) {
   }
   if (group === "operations") return available("operations", key);
   if (group === "bot_names" && available("test5_priority")) return true;
-  if (group === "map_list") return available("map_list");
+  if (group === "map_list") return available("map_list") && (!nativeMode() || app.base.map_list.mode !== null);
   return legacy(group);
 }
 function versionName(version) {
-  return ({"v0.5-alpha":"v0.5 Alpha", "v0.4-alpha":"v0.4 Alpha", "v0.4-test5":"v0.4 测试5", "v0.4-test4":"v0.4 测试4", "v0.3":"v0.3", proxy:"项目代理", unknown:"无法认证", unsafe:"文件异常", missing:"缺失"})[version] || "未检测";
+  return ({"v0.5.1-alpha":"v0.5.1 Alpha", "v0.5-alpha":"v0.5 Alpha", "v0.4-alpha":"v0.4 Alpha", "v0.4-test5":"v0.4 测试5", "v0.4-test4":"v0.4 测试4", "v0.3":"v0.3", proxy:"项目代理", unknown:"无法认证", unsafe:"文件异常", missing:"缺失"})[version] || "未检测";
 }
 function dirty() {
   return app.invalid.size > 0 || app.restoreGameplay || signatureOf(app.config) !== signatureOf(app.base);
@@ -1682,13 +1682,25 @@ function renderOptions() {
   options(select, choices, opts.profile_key);
 }
 function friendEndpoint() {
-  const match = /^([0-9.]{7,15})(?:[ \t]*[:：][ \t]*([0-9]{1,5}))?$/.exec($("friendAddress").value.trim());
+  const match = /^([\p{L}\p{N}.-]{1,254})(?:[ \t]*[:：][ \t]*([0-9]{1,5}))?$/u.exec($("friendAddress").value.trim());
   if (!match) return null;
-  const parts = match[1].split(".");
   const port = Number(match[2] ?? "25200");
-  if (parts.length !== 4 || parts.some(s => !/^(0|[1-9]\d{0,2})$/.test(s) || Number(s) > 255) ||
-      ["0","127"].includes(parts[0]) || Number(parts[0]) >= 224 || port < 1 || port > 65535) return null;
-  return match[1] + ":" + port;
+  if (port < 1 || port > 65535) return null;
+  let host = match[1].toLowerCase();
+  if (/^[0-9.]+$/.test(host)) {
+    const parts = host.split(".");
+    if (parts.length !== 4 || parts.some(s => !/^(0|[1-9]\d{0,2})$/.test(s) || Number(s) > 255) ||
+        ["0","127"].includes(parts[0]) || Number(parts[0]) >= 224) return null;
+  } else {
+    if (/[^\x00-\x7f]/.test(host)) {
+      try { host = new URL("http://" + host).hostname; }
+      catch (error) { if (error instanceof TypeError) return null; throw error; }
+    }
+    const name = host.replace(/\.$/, ""), labels = name.split(".");
+    if (name.length > 253 || labels.length < 2 || !/^[a-z]/.test(labels.at(-1)) ||
+        labels.some(s => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(s))) return null;
+  }
+  return host + ":" + port;
 }
 function alphaServer(mode = app.playMode, enabled = app.serverOptimized) {
   return mode === "server" && enabled && app.capabilities?.server_ai?.available === true;
@@ -1697,7 +1709,7 @@ function alphaAI() {
   return app.capabilities?.test5_ai?.isolated === true && available("test5_ai");
 }
 function alpha5Host() {
-  return alphaAI() && app.compatibility.upstream === "v0.5-alpha";
+  return alphaAI() && available("server_ai");
 }
 function draftKey(mode = app.playMode, enabled = app.serverOptimized) {
   return mode === "solo" ? "solo" : alphaServer(mode, enabled) ? "server" : "online";
@@ -1750,9 +1762,9 @@ function renderFriends() {
     const invalid = Boolean($("friendAddress").value.trim()) && !address;
     $("friendAddress").setAttribute("aria-invalid", String(invalid));
     $("friendHint").classList.toggle("warning", invalid);
-    $("friendHint").textContent = invalid ? "请检查 IPv4 的四段数字和端口（1–65535）。" :
-      address ? "本次加入 " + address + "。不写入本机对局设置，也不保存房主地址。" :
-      "也可以只填 IPv4，默认端口 25200。加入时不部署本机对局设置。";
+    $("friendHint").textContent = invalid ? "请检查 IPv4、域名和端口（1–65535），无需输入网址前缀或路径。" :
+      address ? "本次加入 " + address + "。仅在加入时解析域名，不保存房主地址。" :
+      "支持 IPv4 或域名，默认端口 25200。加入时不部署本机对局设置。";
   }
 }
 function choosePlayMode(mode, optimized = app.serverOptimized) {
@@ -1836,12 +1848,14 @@ async function joinFriend() {
   toast("已向游戏提交加入请求，连接结果请在游戏内查看。");
 }
 function alphaClient() {
-  return available("horse_report") && ["host", "join"].includes(playMode());
+  return available("server_ai") && ["host", "join"].includes(playMode());
 }
 function previewCommand(profile) {
   const folder = alphaServer() ? "BF1BOT_Alpha_Server/" : alphaClient() ? "BF1BOT_Alpha_Client/" :
     alphaAI() ? "BF1BOT_Alpha_Solo/" : "";
-  const parts = [folder + app.compatibility.host];
+  const parts = [folder && app.inspect?.alpha_root ?
+    '"' + app.inspect.alpha_root + "\\" + folder.replace("/", "\\") + app.compatibility.host + '"' :
+    folder + app.compatibility.host];
   if (playMode() === "server") parts.push("-server");
   if (profile.data_path) parts.push('-dataPath "' + profile.data_path + '"');
   const jobs = app.config && alphaAI() && settingValue("mod_config.EngineProcessors");
@@ -1901,17 +1915,20 @@ function renderStatus() {
     $("patchInfo").textContent = last || (alphaServer() ? "等待独立服启动验证" : alpha ? "单人组件已校验，等待进图" : "已安装，等待启动验证");
   }
   $("patchInfo").title = pending ? reason("patch_table", "hooks") : $("patchInfo").textContent;
+  const horse = available("horse_report");
   const note = !c ? "首次使用请在「高级与日志」填写游戏目录，扫描后即可配置对局。" :
     conflict ? (c.reason || reason("launch")) :
-    sourceError || app.loadError || (alphaServer() ? "独立服配置保存在 BF1BOT_Alpha_Server。每位玩家都需通过修正版控制台加入，才能应用马匹受击修正。" : alphaAI() ? (available("server_ai") ? "" : "单人设置和进度单独保存。联机时不加载单人优化。") :
-    alphaClient() ? "联机客户端已启用马匹受击修正。启动时同步联机设置，进度单独保存在 BF1BOT_Alpha_Client。" :
+    sourceError || app.loadError || (alphaServer() ? "独立服配置保存在 BF1BOT_Alpha_Server。" + (horse ? "每位玩家都需通过修正版控制台加入，才能应用马匹受击修正。" : "马匹受击由 MSK 原生处理。") : alphaAI() ? (available("server_ai") ? "" : "单人设置和进度单独保存。联机时不加载单人优化。") :
+    alphaClient() ? (horse ? "联机客户端已启用马匹受击修正。" : "马匹受击由 MSK 原生处理。") + "启动时同步联机设置，进度单独保存在 BF1BOT_Alpha_Client。" :
     alpha && playMode() !== "solo" ? "联机使用原版 Alpha。房主可以调整原生参数，加入好友时不部署配置。" :
     alpha ? "Alpha 可调整对局、人机数量、瞄准误差、载具和刷新率。旧版精英兵、装备限制、自由换边与换座设置已保留，当前不生效。" : mixed && nativeMode() ? "当前以 v0.4 运行。两份上游原件均已安全保留，部署只更新原生配置，不会互相覆盖。" :
     app.inspect?.proxy_install_hint || "");
-  $("compatNotice").hidden = !note;
+  const storage = app.inspect?.alpha_root && alpha ?
+    "exFAT 游戏盘的独立配置和进度保存在 " + app.inspect.alpha_root + "。" : "";
+  $("compatNotice").hidden = !note && !storage;
   $("compatNotice").classList.toggle("error", Boolean(blocked));
   $("goDirectory").hidden = Boolean((alpha || mixed) && nativeMode() && !conflict && !app.loadError);
-  $("compatMessage").textContent = note;
+  $("compatMessage").textContent = note + storage;
   $("stockBanner").hidden = !stock();
   $("resource").textContent = !profile ? "未检测" : profile.external_six_class ? "六职业扩展 · " + profile.profile : profile.profile ||
     (profile.ready ? "原游戏资源" : "方案不可用");
@@ -1985,9 +2002,10 @@ function buildQuick() {
       score.hidden = stock() || !/^conquest/i.test(app.config.mod_config.match_mode);
     });
   }
-  $("rotation").hidden = !supported("map_list.mode");
+  $("rotation").hidden = !available("map_list");
   $("mapFields").replaceChildren();
-  if (!$("rotation").hidden) $("mapFields").append(field("map_list.mode"));
+  if (!$("rotation").hidden) $("mapFields").append(supported("map_list.mode") ? field("map_list.mode") :
+    make("p", "", "当前模式没有可编辑的 MapList.txt。可直接在上方修改游戏模式，添加轮换表后重新扫描。"));
   $("matchCard").hidden = !root.childElementCount && $("rotation").hidden;
   $("scenarios").replaceChildren();
   if (nativeMode() && supported("mod_config.bots") && supported("mod_config.match_mode")) {
@@ -2410,14 +2428,14 @@ function applyPreset(preset) {
     if (available("test5_priority")) keys.push(...priorityKeys, "Squad");
     if (alphaAI()) keys.push("EngineProcessors", "SimulationCores", "AimErrorBoost", ...cavalryKeys);
     for (const k of keys) {
-      const presetValue = k === "EliteBots" && app.compatibility.upstream === "v0.5-alpha" ? true : app.schema.mod_config[k].initial ?? true;
+      const presetValue = k === "EliteBots" && available("server_ai") ? true : app.schema.mod_config[k].initial ?? true;
       const path = "mod_config." + k;
       next.mod_config[k] = settingValue(path, app.base) === presetValue ? get(path, app.base) : presetValue;
     }
   }
   if (!scene && !(restore && nativeMode())) {
     for (const key of Object.keys(TICKETS)) if (supported("operations." + key)) next.operations[key] = p.operations[key];
-    if (available("map_list")) next.map_list.mode = p.map_list.mode;
+    if (supported("map_list.mode")) next.map_list.mode = p.map_list.mode;
   }
   app.config = next;
   app.restoreGameplay = restore && legacy("rules");
@@ -2549,15 +2567,20 @@ function renderInspection() {
     "尚无纯净备份。首次写入前将自动创建。";
   const backups = $("backupsList");
   backups.replaceChildren();
+  const nativeFiles = ["config.txt", "MapList.txt"];
+  if (alphaAI()) nativeFiles.push("bf1bot_tweaks.ini");
+  if (app.capabilities?.test5_priority?.available) nativeFiles.push("bf1bot_names.txt");
   for (const backup of (alphaServer() ? info?.server_backups : alphaAI() ? info?.solo_backups : info?.backups) ?? []) {
     const item = make("div","split backup");
     const names = [...backup.files, ...backup.absent];
     const description = make("div", "", backup.id + " · " + (backup.upstream ? versionName(backup.upstream) : "上游未记录"));
     description.append(make("small", "", names.join("、") || "无文件变化"));
     const restore = button("回退", () => single(() => rollback(backup), "正在回退配置…"));
+    const compatible = backup.upstream === app.compatibility?.upstream ||
+      (backup.upstream === "v0.5-alpha" && app.compatibility?.upstream === "v0.5.1-alpha");
     restore.disabled = !names.length || !available("mod_config") ||
-      (backup.upstream || nativeMode()) && backup.upstream !== app.compatibility.upstream ||
-      nativeMode() && names.some(n => !["config.txt","MapList.txt"].includes(n));
+      (backup.upstream || nativeMode()) && !compatible ||
+      nativeMode() && names.some(n => !nativeFiles.includes(n));
     if (restore.disabled) restore.title = names.length ? "备份与当前上游不匹配" : "没有可回退文件";
     item.append(description, restore);
     backups.append(item);
@@ -2619,7 +2642,7 @@ async function scan(dir, load = false, force = false) {
 async function importMod() {
   const game_dir = $("gameDirInput").value.trim(), zip_path = $("modZipInput").value.trim();
   if (!game_dir || !zip_path) throw new Error("请填写游戏目录与原包 ZIP 或 Alpha 目录路径。");
-  if (!window.confirm("请先退出游戏。导入 v0.5 会备份并隔离不兼容的旧存档，保留个人配置。继续导入吗？")) return;
+  if (!window.confirm("请先退出游戏和独立服。升级到 v0.5.1 会保留 v0.5 进度，v0.4 旧进度将单独备份。继续导入吗？")) return;
   invalidate();
   const result = await api("POST", "/api/game-dir/import-mod", {game_dir, zip_path});
   message("importStatus", "已导入 " + versionName(result.upstream) + "，写入 " + result.files.length +

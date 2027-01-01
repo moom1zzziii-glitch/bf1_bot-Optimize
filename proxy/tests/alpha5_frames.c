@@ -265,7 +265,7 @@ static BYTE take_seat(Addr p,Addr entity,unsigned seat) {
   return 1;
 }
 static void input(Addr player,Addr command) {
-  assert(player==roster[1] && command==repair_mod+0x776f360);
+  assert(player==roster[1] && command==repair_mod+A5_INPUTS);
   ++submitted;
 }
 static float trigger;
@@ -277,22 +277,22 @@ static Addr held(Addr soldier) {
   return active_weapon;
 }
 static float read_action(Addr command,unsigned id) {
-  assert(command==repair_mod+0x776f360 && id==0x3caf8530);
+  assert(command==repair_mod+A5_INPUTS && id==0x3caf8530);
   return button ? 1 : trigger;
 }
 static void write_axis(Addr command,unsigned id,float value) {
-  assert(command==repair_mod+0x776f360 && id==0x3caf8530 && value==0);
+  assert(command==repair_mod+A5_INPUTS && id==0x3caf8530 && value==0);
   if (!stuck) trigger=value;
 }
 static void write_button(Addr command,unsigned id,BYTE value) {
-  assert(command==repair_mod+0x776f360 && id==0x3caf8530 && value==0);
+  assert(command==repair_mod+A5_INPUTS && id==0x3caf8530 && value==0);
   button=false;
   ++released;
 }
 static float shot(ULONGLONG now) {
   trigger=1;
   button=true;
-  Addr cmd=repair_mod+0x776f360;
+  Addr cmd=repair_mod+A5_INPUTS;
   a5_fire_at(roster[1],cmd,now);
   return read_action(cmd,A5_FIRE);
 }
@@ -344,15 +344,15 @@ static void team_rules(void) {
   t5_priority=T5_TEAMS;
   AT(Addr,old_manager,0x2c0)=(Addr)lineup;
   AT(unsigned,old_manager,0x10)=64;
-  AT(unsigned,repair_mod,0x75b66dc)=63;
-  AT(Addr,repair_mod,0x7c196d8)=spot_ptr(p+0x38);
+  AT(unsigned,repair_mod,A5_COUNT)=63;
+  AT(Addr,repair_mod,A5_LOCAL_ID)=spot_ptr(p+0x38);
   for (unsigned i=1;i<64;i++) {
     if (i>1) lineup[i]=(Addr)rest[i-2];
     Addr q=lineup[i];
     AT(unsigned,q,0x1d08)=i;
     AT(Addr,q,0x38)=T5_BOT_BASE+i;
-    AT(Addr,repair_mod,0x75bfb00+8*(i-1))=q;
-    AT(unsigned,repair_mod,0x75bd2d0+4*(i-1))=AT(unsigned,q,0x1c34)=1+(i&1);
+    AT(Addr,repair_mod,A5_PLAYERS+8*(i-1))=q;
+    AT(unsigned,repair_mod,A5_TEAMS+4*(i-1))=AT(unsigned,q,0x1c34)=1+(i&1);
   }
   for (unsigned server=0;server<2;server++) {
     alpha_server=server;
@@ -382,21 +382,21 @@ static void team_rules(void) {
       if (server) {
         assert(a5_shortcut(&console,9,now+1));
         t5_server_input((Addr)lineup,64,now+2);
-      } else assert(a5_menu(service,p,2-round,round ? t5_host+0x14f9b32 : repair_mod+0xd72e1)==1);
+      } else assert(a5_menu(service,p,2-round,round ? t5_host+0x14f9b32 : repair_mod+A5_RVA(0xd72e1,0xda941))==1);
       assert(!spot_ptr(p+0x1d18) && !spot_ptr(p+0x1d38) && spot_int(p+0x1c34)==2-round);
       m=(T5Match){.requester=p};
       assert(t5_match((Addr)lineup,64,0,&m) && m.members[1]==32 && m.members[2]==32);
       for (unsigned i=1;i<64;i++)
-        assert(spot_int(lineup[i]+0x1c34)==spot_int(repair_mod+0x75bd2d0+4*(i-1)));
+        assert(spot_int(lineup[i]+0x1c34)==spot_int(repair_mod+A5_TEAMS+4*(i-1)));
       t5_check_team((Addr)lineup,64,t5_pending_team.due);
     }
   }
   AT(Addr,old_manager,0x2c0)=(Addr)roster;
   AT(unsigned,old_manager,0x10)=3;
-  AT(unsigned,repair_mod,0x75b66dc)=1;
+  AT(unsigned,repair_mod,A5_COUNT)=1;
   AT(Addr,p,0x1d18)=(Addr)soldiers[0];
   AT(Addr,roster[1],0x1d18)=(Addr)soldiers[1];
-  AT(unsigned,roster[1],0x1c34)=AT(unsigned,repair_mod,0x75bd2d0)=2;
+  AT(unsigned,roster[1],0x1c34)=AT(unsigned,repair_mod,A5_TEAMS)=2;
   refresh(4000);
   assert(!a5_shortcut(&console,9,4001));
   console.request=((LONG64)4002<<32)|((LONG64)console.slots[0].ticket<<12)|13;
@@ -407,7 +407,7 @@ static void team_rules(void) {
   assert(spot_int(p+0x1c34)==1);
   reject_team=true;
   key(9,7100);
-  assert(spot_int(p+0x1c34)==1 && spot_int(roster[1]+0x1c34)==2 && spot_int(repair_mod+0x75bd2d0)==2);
+  assert(spot_int(p+0x1c34)==1 && spot_int(roster[1]+0x1c34)==2 && spot_int(repair_mod+A5_TEAMS)==2);
   reject_team=false;
   key(9,7200);
   assert(spot_int(p+0x1c34)==2 && spot_int(roster[1]+0x1c34)==1 && spot_int(roster[2]+0x1c34)==2);
@@ -417,7 +417,7 @@ static void team_rules(void) {
   AT(unsigned,p,0x1c34)=1;
   AT(Addr,p,0x1d18)=(Addr)soldiers[0];
   AT(Addr,roster[1],0x1d18)=(Addr)soldiers[1];
-  AT(unsigned,roster[1],0x1c34)=AT(unsigned,repair_mod,0x75bd2d0)=2;
+  AT(unsigned,roster[1],0x1c34)=AT(unsigned,repair_mod,A5_TEAMS)=2;
   t5_server_reset();
   refresh(8000);
   puts("v0.5 solo + server: 32v32 live/vehicle switching, menu, bound F10, expired request, rollback and opt-out passed");
@@ -449,7 +449,7 @@ static void reload_rules(void) {
   a5_settings(GetTickCount64());
 }
 static void sight_rules(bool server) {
-  Addr cmd=repair_mod+0x776f360;
+  Addr cmd=repair_mod+A5_INPUTS;
   Addr asset[3]={0,0,(Addr)"Gameplay/Weapons/Grenades/U_SmokeGrenade"};
   Addr shotgun[3]={0,0,(Addr)"Gameplay/Weapons/Shotguns/Model10A/U_Model10A"};
   Addr projectile[32]={0},other[32]={0},explosion[32]={0},source[8]={0};
@@ -485,10 +485,10 @@ static void sight_rules(bool server) {
   t5_poll_roster((Addr)old_manager,(Addr)roster,server ? 3 : 2,GetTickCount64());
   assert(a5_type_count==1);
   a5_type_count=0;
-  AT(Addr,repair_mod,0x7d1f3e0)=(Addr)asset;
+  AT(Addr,repair_mod,A5_EQUIPMENT+0x30)=(Addr)asset;
   a5_inventory(roster[1],(Addr)soldiers[1],0);
   assert(a5_type_count==1);
-  AT(Addr,repair_mod,0x7d1f3e0)=0;
+  AT(Addr,repair_mod,A5_EQUIPMENT+0x30)=0;
   AT(Addr,source,0x30)=(Addr)other;
   a5_detonate((Addr)explosion,(Addr)source);
   assert(!a5_clouds);
@@ -552,12 +552,12 @@ static void sight_rules(bool server) {
   memset(sight_clouds,0,sizeof sight_clouds);
   a5_type_count=0;
   sight_live_until=0;
-  printf("v0.5 %s: inventory -> detonation -> obstruction, trigger readback, first shot, tracking, burst and shotgun passed\n",server?"server":"solo");
+  printf("Alpha 5 %s: inventory -> detonation -> obstruction, trigger readback, first shot, tracking, burst and shotgun passed\n",server?"server":"solo");
 }
 static void host_rules(bool server) {
   alpha_server=server;
   t5_human=server ? 0 : roster[0];
-  AT(Addr,repair_mod,0x7c196d8)=spot_ptr(roster[0]+0x38);
+  AT(Addr,repair_mod,A5_LOCAL_ID)=spot_ptr(roster[0]+0x38);
   assert(WritePrivateProfileSectionW(L"OfflineAI",
     L"EliteBots=1\0EliteMask=1\0ElitePerTeam=2\0EliteCooldown=25\0"
     L"banned_weapons=BadGun\0banned_gadgets=U_TripWireBomb,U_TripWireGas,U_TripWireBurn\0"
@@ -570,7 +570,7 @@ static void host_rules(bool server) {
   simulate_hit(1,0,25);
   simulate_hit(1,1,60);
   if (server) simulate_hit(0,2,40);
-  Addr player=roster[1],cmd=repair_mod+0x776f360;
+  Addr player=roster[1],cmd=repair_mod+A5_INPUTS;
   Addr horse_hp=t5_host+0x2cd8758;
   AT(Addr,hull,0x210)=(Addr)&horse_hp;
   AT(Addr,roster[0],0x1d38)=(Addr)hull;
@@ -597,22 +597,22 @@ static void host_rules(bool server) {
   AT(Addr,hull,0x1c0)=(Addr)tables;
   claim_active=true;
   claim_percent[CLAIM_HEAVY]=0;
-  assert(!a5_driver(player,(Addr)hull,0,repair_mod+0xe440d));
-  assert(a5_driver(roster[0],(Addr)hull,0,repair_mod+0xe440d));
-  assert(a5_driver(player,(Addr)hull,1,repair_mod+0xe440d));
+  assert(!a5_driver(player,(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
+  assert(a5_driver(roster[0],(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
+  assert(a5_driver(player,(Addr)hull,1,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
   claim_percent[CLAIM_HEAVY]=100;
-  assert(a5_driver(player,(Addr)hull,0,repair_mod+0xe440d));
+  assert(a5_driver(player,(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
   claim_active=false;
   t5_drive=false;
-  assert(!a5_driver(player,(Addr)hull,0,repair_mod+0xe440d));
-  assert(a5_driver(player,(Addr)hull,1,repair_mod+0xe440d));
-  assert(a5_driver(roster[0],(Addr)hull,0,repair_mod+0xe440d));
+  assert(!a5_driver(player,(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
+  assert(a5_driver(player,(Addr)hull,1,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
+  assert(a5_driver(roster[0],(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
   claim_active=t5_drive=true;
   t5_grace=5000;
   AT(unsigned,player,0x1c34)=1;
-  assert(!a5_driver(player,(Addr)hull,0,repair_mod+0xe440d));
+  assert(!a5_driver(player,(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
   AT(Addr,player,0x1d38)=(Addr)hull;
-  assert(a5_driver(player,(Addr)hull,0,repair_mod+0xe440d));
+  assert(a5_driver(player,(Addr)hull,0,repair_mod+A5_RVA(0xe440d,0xe7d4d)));
   AT(Addr,player,0x1d38)=0;
   AT(unsigned,player,0x1c34)=2;
   t5_grace=0;
@@ -621,7 +621,7 @@ static void host_rules(bool server) {
   t5_priority|=T5_NAMES;
   name_count=1;
   strcpy(bot_names[0],"Alpha");
-  a5_name(0,player,name.label,repair_mod+0xe9e95);
+  a5_name(0,player,name.label,repair_mod+A5_RVA(0xe9e95,0xed885));
   assert(!strcmp(name.label,"Alpha"));
   t5_priority&=~T5_NAMES;
 
@@ -635,9 +635,9 @@ static void host_rules(bool server) {
   AT(Addr,player,0x1d18)=0;
   AT(unsigned,t5_host,0x34a49b0)=0x2000;
   AT(unsigned,t5_host,0x34a7158)=0x2100;
-  AT(unsigned,repair_mod,0x75bd2d0)=2;
-  AT(unsigned,repair_mod,0x78d29e0)=0;
-  BYTE *built=(BYTE *)(repair_mod+0x7d021e0);
+  AT(unsigned,repair_mod,A5_TEAMS)=2;
+  AT(unsigned,repair_mod,A5_CLASSES)=0;
+  BYTE *built=(BYTE *)(repair_mod+A5_BUILT);
   Addr assets[][26]={{0,0,(Addr)"Gameplay/TripWire/U_TripWireBomb"},{0,0,(Addr)"Gameplay/TripWire/U_TripWireGas"},
     {0,0,(Addr)"Gameplay/TripWire/U_TripWireBurn"},{0,0,(Addr)"Gameplay/Allowed/U_Kit"},
     {0,0,(Addr)"Gameplay/BadGun/U_A"},{0,0,(Addr)"Gameplay/Good/U_B"},{0,0,(Addr)elite_primary_paths[0]}};
@@ -645,11 +645,21 @@ static void host_rules(bool server) {
   Addr gun[5]={[4]=(Addr)(guns+1)},tool[5]={[4]=(Addr)(tools+1)};
   Addr slots[]={3ull<<32,(Addr)gun,(Addr)gun,(Addr)tool},group[3]={[2]=(Addr)(slots+1)};
   Addr normal[12]={[6]=(Addr)group,[10]=(Addr)group};
-  Addr elite[19]={[0]=a5_player_vtable,[2]=(Addr)"Gameplay/Kits/UKSentry",[6]=(Addr)group,[10]=(Addr)group,
+  Addr smg[26]={[2]=(Addr)elite_primary_paths[ELITE_KIND_SENTRY_SMG]};
+  Addr sentry_guns[]={3ull<<32,0,(Addr)assets[6],(Addr)smg};
+  Addr primary_slot[5]={[4]=(Addr)(sentry_guns+1)},elite_slots[]={1ull<<32,(Addr)primary_slot};
+  Addr sentry_group[3]={[2]=(Addr)(elite_slots+1)};
+  Addr elite[19]={[0]=a5_player_vtable,[2]=(Addr)"Gameplay/Kits/UKSentry",[6]=(Addr)group,[10]=(Addr)sentry_group,
                   [11]=1,[12]=(Addr)"Sentry"};
-  Addr list[]={7ull<<32,(Addr)normal,(Addr)normal,(Addr)normal,(Addr)normal,0,0,(Addr)elite};
-  Addr team[6]={[3]=123,[5]=(Addr)(list+1)},entry[36]={repair_mod+0xe52b5};
-  Addr frame=(Addr)(entry+1),wave=repair_mod+0xe6f4d,point=repair_mod+0xe78bf;
+  Addr list[14]={[0]=13ull<<32,[1]=(Addr)normal,[2]=(Addr)normal,[3]=(Addr)normal,[4]=(Addr)normal,[9]=(Addr)elite};
+  Addr separate[19];
+  memcpy(separate,elite,sizeof separate);
+  separate[2]=(Addr)(server ? "Gameplay/Kits/UKSentrySMG_Verdun" : "Gameplay/Kits/UKSentrySMG_Apocalypse");
+  separate[12]=(Addr)"sentry_smg";
+  unsigned kit_index=alpha51 ? (server ? 5 : 12) : 8;
+  if (alpha51) list[kit_index+1]=(Addr)separate;
+  Addr team[6]={[3]=123,[5]=(Addr)(list+1)},entry[36]={repair_mod+A5_RVA(0xe52b5,0xe8bf5)};
+  Addr frame=(Addr)(entry+1),wave=repair_mod+A5_RVA(0xe6f4d,0xea88d),point=repair_mod+A5_RVA(0xe78bf,0xeb1ff);
   AT(Addr,frame,0x70)=player;
   set_role(player,(Addr)normal);
   Addr equipment[3][12]={{0,(Addr)assets[5]},{0,(Addr)assets[5]},{0,(Addr)assets[1]}};
@@ -679,7 +689,7 @@ static void host_rules(bool server) {
   assert(WritePrivateProfileStringW(L"OfflineAI",L"banned_gadgets",L"TripWire",t5_file));
   reload_rules();
   assert(!a5_permission(0,player,wave,permit) && !*built); /* no stale cache */
-  AT(unsigned,frame,0x60)=AT(unsigned,repair_mod,0x78d29e0)=0;
+  AT(unsigned,frame,0x60)=AT(unsigned,repair_mod,A5_CLASSES)=0;
   assert(a5_kit(player,123,(Addr)team,entry) && t5_tripwire);
   *built=1;
   assert(a5_permission(0,player,wave,permit));
@@ -687,10 +697,17 @@ static void host_rules(bool server) {
   assert(a5_deploy(player+0x2100,1,point,deploy)==1 && !deployments && !*built);
   a5_player_enabled=true;
   assert(a5_enable_card((Addr)elite,0) && !elite[11]);
+  bool want_smg=alpha51 || server;
+  Addr chosen=want_smg ? (Addr)smg : (Addr)assets[6];
+  elite_mask=want_smg ? 32 : 1;
+  elite_cursor[1]=ELITE_KIND_SENTRY;
   s=a5_kit(player,123,(Addr)team,entry);
-  assert(s && s->special && spot_ptr(player+0x11a8)==(Addr)elite && AT(unsigned,frame,0x60)==6);
+  assert(s && s->special && spot_ptr(player+0x11a8)==list[kit_index+1] && AT(unsigned,frame,0x60)==8);
+  assert(s->kit==list[kit_index+1] && AT(unsigned,repair_mod,A5_CLASSES)==8);
+  assert(s->slot[0].count==1 && s->slot[0].candidates[0]==chosen && sentry_guns[3]==(Addr)smg);
+  assert(sentry_guns[2]==(Addr)assets[6] && primary_slot[4]==(Addr)(sentry_guns+1));
   *built=1;
-  equipment[0][1]=(Addr)assets[6];
+  equipment[0][1]=chosen;
   assert(a5_permission(0,player,wave,permit) && spot_ptr(player+0x11a8)==(Addr)normal);
   assert(!a5_deploy(player+0x2100,1,point,deploy) && deployments==1);
   assert(t5_elites[1][0].submitted && !t5_elites[1][0].spawned);
@@ -709,9 +726,11 @@ static void host_rules(bool server) {
   ULONGLONG now=GetTickCount64();
   t5_observe_elites(now,&view);
   assert(!t5_elites[1][0].spawned && t5_total[1]==total);
-  primary[1]=(Addr)assets[6];
+  primary[1]=chosen;
   t5_observe_elites(now+10,&view);
   assert(t5_elites[1][0].spawned && t5_total[1]==total+1);
+  assert(t5_elites[1][0].kind==(want_smg ? ELITE_KIND_SENTRY_SMG : ELITE_KIND_SENTRY));
+  printf("Sentry verification: row=%u kit=%s, live primary and restored role OK\n",kit_index,elite_names[t5_elites[1][0].kind]);
   AT(Addr,player,0x1d18)=0;
   t5_observe_elites(now+20,&view);
   assert(t5_elites[1][0].deadline==now+20+25000);
@@ -722,8 +741,9 @@ static void host_rules(bool server) {
   AT(Addr,player,0x11a8)=AT(Addr,player,0x2740)=AT(Addr,player,0x2748)=0;
   memset(t5_elites,0,sizeof t5_elites);
   t5_loadout_ready=false;
-  printf("v0.5 %s: damage, cavalry limit/drop/lag, names, vehicle, tripwire, final slot, reload, elite grant/spawn/cooldown passed\n",server?"server":"solo");
+  printf("Alpha 5 %s: damage, cavalry limit/drop/lag, names, vehicle, tripwire, final slot, reload, elite grant/spawn/cooldown passed\n",server?"server":"solo");
 }
+#include "alpha5_special.inc"
 static void battle(void) {
   t5_host=(Addr)calloc(1,0x39c6400);
   repair_mod=(Addr)calloc(1,0x7d20000);
@@ -743,7 +763,7 @@ static void battle(void) {
   t5_priority=T5_SEATS;
   a5_dismount=exit_seat;
   t5_enter=take_seat;
-  AT(Addr,repair_mod,0x4efab8)=t5_host;
+  AT(Addr,repair_mod,A5_HOST_BASE)=t5_host;
   AT(Addr,t5_host,0x39c62e0)=(Addr)game_context;
   AT(Addr,t5_host,0x39c62e8)=123;
   AT(Addr,game_context,0x68)=(Addr)old_manager;
@@ -758,8 +778,8 @@ static void battle(void) {
     soldiers[i][0]=t5_host+0x2c6c608;
     tables[i]=(Addr)chair[i];
   }
-  AT(Addr,repair_mod,0x75bfb00)=roster[1];
-  AT(unsigned,repair_mod,0x75b66dc)=1;
+  AT(Addr,repair_mod,A5_PLAYERS)=roster[1];
+  AT(unsigned,repair_mod,A5_COUNT)=1;
   WCHAR temp[MAX_PATH];
   assert(GetTempPathW(MAX_PATH,temp) && GetTempFileNameW(temp,L"ai5",0,t5_file));
   assert(WritePrivateProfileSectionW(L"OfflineAI",L"player_damage_dealt_percent=200\0player_damage_taken_percent=60\0AimErrorBoost=1\0",t5_file));
@@ -773,8 +793,8 @@ static void battle(void) {
   simulate_hit(0,2,40);
   simulate_hit(1,1,40);
   assert(t5_hp[0].lowered==1 && t5_hp[1].lowered==1);
-  Addr cmd=repair_mod+0x776f360;
-  AT(Addr,repair_mod,0xddf460)=(Addr)bots;
+  Addr cmd=repair_mod+A5_INPUTS;
+  AT(Addr,repair_mod,A5_RVA(0xddf460,0x5b01798))=(Addr)bots;
   AT(unsigned,cmd,0x4d0)=1;
   AT(float,cmd,0x4f0)=1;
   frame_gpr[CX]=roster[1]; frame_gpr[DX]=cmd;
@@ -795,6 +815,8 @@ static void battle(void) {
   assert(!t5_aim_spread && t5_firing==1);
   host_rules(false);
   host_rules(true);
+  special_combat_test();
+  role_label_test();
   team_rules();
   assert(DeleteFileW(t5_file));
 
@@ -805,8 +827,8 @@ static void battle(void) {
   AT(Addr,hull,0x1c0)=(Addr)tables;
   AT(Addr,hull,0x1c8)=(Addr)(tables+3);
   AT(unsigned,hull,0x154)=1;
-  AT(unsigned,repair_mod,0x7c25dd0)=1;
-  CrewSnapshot *row=(CrewSnapshot *)(repair_mod+0x78f50c0);
+  AT(unsigned,repair_mod,A5_RVA(0x7c25dd0,0x7c45cbc))=1;
+  CrewSnapshot *row=(CrewSnapshot *)(repair_mod+A5_RVA(0x78f50c0,0x77675a0));
   *row=(CrewSnapshot){.team=1,.count=3,.entity=(Addr)hull,.seats=(Addr)tables};
   DWORD now=1000;
   refresh(now);
@@ -845,15 +867,15 @@ static void battle(void) {
 static void check_startup(const BYTE *msk,const BYTE *host) {
   BYTE table[186][32]={0};
   unsigned words=0,mismatches=0;
-  assert(!memcmp(msk+0x21abbf,"\x83\xfb\x0c",3));
+  assert(!memcmp(msk+A5_RVA(0x21abbf,0x21ed8f),"\x83\xfb\x0c",3));
   /* The compiler interleaves label and padding stores. Recover only
      the four constant words in each row, by their table offsets. */
-  for (DWORD pos=0x385f4;pos<0x3b410;pos++) {
+  for (DWORD pos=A5_RVA(0x385f4,0x398d4);pos<A5_RVA(0x3b410,0x3c6f0);pos++) {
     const BYTE *p=msk+pos;
     if (p[0]!=0xc7 || p[1]!=0x05) continue;
     DWORD disp;
     memcpy(&disp,p+2,4);
-    DWORD offset=pos+10+disp-0x7d8d440;
+    DWORD offset=pos+10+disp-A5_RVA(0x7d8d440,0x7d934a0);
     assert(offset<sizeof table && (offset%32==8 || offset%32==16 || offset%32==20 || offset%32==24));
     memcpy(table[offset/32]+offset%32,p+6,4);
     ++words;
@@ -864,11 +886,32 @@ static void check_startup(const BYTE *msk,const BYTE *host) {
     DWORD rva;
     memcpy(&rva,table[i]+8,4);
     if (memcmp(host+rva,table[i]+16,12)) {
-      fprintf(stderr,"v0.5 startup mismatch at 0x%lx\n",rva);
+      fprintf(stderr,"Alpha 5 startup mismatch at 0x%lx\n",rva);
       ++mismatches;
     }
   }
   if (mismatches) exit(1);
+}
+
+/* Recapture the data addresses from the producer instructions, independently
+   of the synthetic roster used by battle(). The two builds reordered globals. */
+static void check_alpha_data(const BYTE *msk) {
+  const struct { DWORD operand,target; } refs[]={
+    {A5_RVA(0xd10da,0xd473a),A5_HOST_BASE},
+    {A5_RVA(0xd2074,0xd56d4),A5_PLAYERS},
+    {A5_RVA(0xd1dcf,0xd542f),A5_COUNT},
+    {A5_RVA(0xd1dff,0xd545f),A5_TEAMS},
+    {A5_RVA(0xd45e5,0xd7c45),A5_LOCAL_ID},
+    {A5_RVA(0xe953d,0xece77),A5_BUILT},
+    {A5_RVA(0x140377,0x143d67),A5_CLASSES},
+    {A5_RVA(0xe4ef3,0xe8833),A5_EQUIPMENT},
+    {A5_RVA(0xe7be2,0xeb522),A5_INPUTS}
+  };
+  for (unsigned i=0;i<ARRAYSIZE(refs);++i) {
+    DWORD disp;
+    memcpy(&disp,msk+refs[i].operand,4);
+    assert(refs[i].operand+4+disp==refs[i].target);
+  }
 }
 
 /* Inspect the real host as image data only. Never load MSK or execute
@@ -876,27 +919,28 @@ static void check_startup(const BYTE *msk,const BYTE *host) {
 static void mapped_host(const char *sample,const char *exe,const char *mode) {
   bool dedicated=!strncmp(mode,"server",6),disabled=strstr(mode,"off")!=NULL;
   BYTE *host=map_engine(exe);
-  DWORD size=0x3b7000,old;
+  DWORD size=A5_RVA(0x3b7000,0x3bc000),old;
   BYTE *msk=VirtualAlloc(NULL,size,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE);
   FILE *input=fopen(sample,"rb");
   assert(input && msk && fread(msk,1,size,input)==size && !fclose(input));
   assert(VirtualProtect(msk,size,PAGE_READONLY,&old));
   check_startup(msk,host);
+  check_alpha_data(msk);
   alpha_ai=alpha5=true;
   alpha_server=dedicated;
   if (!strcmp(mode,"client")) {
-    assert(alpha5_horse_report((Addr)host));
+    if (!alpha51) assert(alpha5_horse_report((Addr)host));
     assert(a5_player_start((Addr)host,true,false) && a5_player_enabled);
     assert(host[0x18bf85d]==0xe9 && host[0xd566d9]==0x0f);
     check_startup(msk,host);
-    puts("v0.5 client: menu only, host unchanged, 186/186 startup checks passed");
+    puts("Alpha 5 client: menu only, host unchanged, 186/186 startup checks passed");
     return;
   }
   WCHAR temp[MAX_PATH],config[MAX_PATH];
   assert(GetTempPathW(MAX_PATH,temp) && GetTempFileNameW(temp,L"ai5",0,config));
   assert(WritePrivateProfileSectionW(L"OfflineAI",L"EliteBots=1\0banned_gadgets=U_TripWireBomb\0smoke_sight=1\0"
       L"stationary_aa=0\0shotgun_reaction_ms=350\0player_damage_dealt_percent=175\0",config));
-  if (!dedicated) assert(alpha5_horse_report((Addr)host));
+  if (!dedicated && !alpha51) assert(alpha5_horse_report((Addr)host));
   if (disabled) assert(WritePrivateProfileStringW(L"OfflineAI",L"ElitePlayers",L"0",config));
   assert(a5_host_start((Addr)msk,(Addr)host,config));
   assert(a5_player_enabled==!disabled && host[0x18bf85d]==(dedicated || disabled ? 0xe8 : 0xe9));
@@ -939,12 +983,18 @@ static void mapped_host(const char *sample,const char *exe,const char *mode) {
                  0x14f99ea,0x14f9bb9,0x14f9f11,0x158073f,0xd2e4d9};
   for (unsigned i=0;i<ARRAYSIZE(sites);i++) assert(host[sites[i]]==0xe9);
   MEMORY_BASIC_INFORMATION page;
-  assert(VirtualQuery(msk+0xe52ad,&page,sizeof page) && page.Protect==PAGE_READONLY);
-  printf("v0.5 %s: 186/186 startup checks, read-only sample and all %u host sites passed\n",
+  assert(VirtualQuery(msk+A5_RVA(0xe52ad,0xe8bed),&page,sizeof page) && page.Protect==PAGE_READONLY);
+  printf("Alpha 5 %s: 186/186 startup checks, read-only sample and all %u host sites passed\n",
          mode,(unsigned)ARRAYSIZE(sites));
 }
 
 int main(int argc,char **argv) {
+  if (argc>1 && !strcmp(argv[1],"--alpha51")) {
+    alpha51=true;
+    ++argv;
+    --argc;
+    puts("MSK Alpha v0.5.1");
+  }
   if (argc==4) {
     mapped_host(argv[1],argv[2],argv[3]);
     return 0;

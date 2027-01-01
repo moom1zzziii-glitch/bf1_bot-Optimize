@@ -22,10 +22,17 @@ static bool t5_mounted(Addr player) {
   return vehicle && vehicle!=spot_ptr(player+0x1d18);
 }
 static struct {
-  Addr player, vehicle;
+  Addr player, vehicle, body;
   unsigned seat;
   ULONGLONG due;
 } t5_driver;
+
+static void t5_clear_controls(void) {
+  t5_swap=(SeatRequest){0};
+  memset(&t5_driver,0,sizeof t5_driver);
+  memset(&t5_pending_team,0,sizeof t5_pending_team);
+  t5_local_slot=UINT32_MAX;
+}
 
 static unsigned t5_bot_index(Addr id) {
   return (id&~(Addr)255)==T5_BOT_BASE ? (unsigned)(id&255)-1 : UINT32_MAX;
@@ -35,8 +42,8 @@ static unsigned t5_bot_index(Addr id) {
 static int t5_owned(Addr player) {
   if (!player || player==UINTPTR_MAX) return -1;
   unsigned i=t5_bot_index(spot_ptr(player+0x38));
-  if (i>=254 || i>=spot_int(repair_mod+MSK_SITE(0x749b910,0x74af338,0x75b66dc)) ||
-      spot_ptr(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,0x75bfb00)+8*i)!=player) return -1;
+  if (i>=254 || i>=spot_int(repair_mod+MSK_SITE(0x749b910,0x74af338,A5_COUNT)) ||
+      spot_ptr(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,A5_PLAYERS)+8*i)!=player) return -1;
   return (int)i;
 }
 
@@ -124,15 +131,15 @@ static bool t5_player_view(Addr p,T5BotView *b) {
 }
 
 static bool t5_scan(Addr slots,unsigned count,unsigned target,T5Match *match,T5Roster *view) {
-  Addr roster[255],id=alpha_server ? 0 : spot_ptr(repair_mod+MSK_SITE(0x74c1038,0x7a52d98,0x7c196d8));
+  Addr roster[255],id=alpha_server ? 0 : spot_ptr(repair_mod+MSK_SITE(0x74c1038,0x7a52d98,A5_LOCAL_ID));
   if ((!alpha_server && (!id || (id&~(Addr)255)==T5_BOT_BASE)) || !slots || !count || count>255 ||
       !spot_read(slots,roster,count*sizeof(Addr))) return false;
   Addr owners[254];
   if (view) {
     view->guests.slots=slots;
-    view->n=spot_int(repair_mod+MSK_SITE(0x749b910,0x74af338,0x75b66dc));
+    view->n=spot_int(repair_mod+MSK_SITE(0x749b910,0x74af338,A5_COUNT));
     if (view->n>ARRAYSIZE(owners) || (view->n &&
-        !spot_read(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,0x75bfb00),owners,view->n*sizeof(Addr)))) return false;
+        !spot_read(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,A5_PLAYERS),owners,view->n*sizeof(Addr)))) return false;
   }
   unsigned best=0;
   for (unsigned i=0;i<count;i++) {
@@ -179,7 +186,7 @@ static bool t5_scan(Addr slots,unsigned count,unsigned target,T5Match *match,T5R
     int bot=t5_owned(p);
     if (bot<0) return false;  /* another human or a changing roster */
     if (!target || team!=target || t5_mounted(p) ||
-        spot_int(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,0x75bd2d0)+4*bot)!=team) continue;
+        spot_int(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,A5_TEAMS)+4*bot)!=team) continue;
     /* Never take a live or reserved elite's seat to make room. */
     if (alpha5 && t5_for_bot(p,(unsigned)bot,team-1)) continue;
     unsigned rank=spot_ptr(p+0x1d18) ? 1 : 2;
@@ -195,12 +202,12 @@ static bool t5_match(Addr slots,unsigned count,unsigned target,T5Match *match) {
 static bool t5_transfer(Addr bot,unsigned from,unsigned to) {
   int i=t5_owned(bot);
   if (i<0 || spot_int(bot+0x1c34)!=from || t5_mounted(bot) ||
-      spot_int(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,0x75bd2d0)+4*i)!=from) return false;
+      spot_int(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,A5_TEAMS)+4*i)!=from) return false;
   if (alpha5 && spot_ptr(bot+0x1d18)) t5_change(t5_host+0x3a06cf0,bot,to,1,0);
   else t5_assign(bot,to);
   if (spot_int(bot+0x1c34)!=to) return false;
-  *(unsigned *)(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,0x75bd2d0)+4*i)=to;
-  if (alpha5) *(BYTE *)(repair_mod+0x7d021e0+i)=0; /* rebuild for the new faction */
+  *(unsigned *)(repair_mod+MSK_SITE(0x74bfc20,0x75d3bc0,A5_TEAMS)+4*i)=to;
+  if (alpha5) *(BYTE *)(repair_mod+A5_BUILT+i)=0; /* rebuild for the new faction */
   return true;
 }
 
@@ -306,8 +313,9 @@ static bool a5_exit(Addr player,Addr vehicle,unsigned seat,const CrewSnapshot *v
 static void t5_seat(Addr player,Addr vehicle,unsigned keys,ULONGLONG now) {
   SeatRequest *r=&t5_swap;
   CrewSnapshot v={0};
+  Addr body=spot_ptr(player+0x1d18);
   unsigned team=spot_int(player+0x1c34),from=spot_int(player+0x1d30);
-  if (!vehicle || !playing_team(team) || !t5_vehicle(vehicle,&v) || from>=v.count ||
+  if (!body || !vehicle || !playing_team(team) || !t5_vehicle(vehicle,&v) || from>=v.count ||
       spot_ptr(player+0x1d38)!=vehicle || seat_occupant(&v,from)!=player) {
     *r=(SeatRequest){0};
     return;
@@ -325,7 +333,9 @@ static void t5_seat(Addr player,Addr vehicle,unsigned keys,ULONGLONG now) {
     int i=t5_owned(bot);
     if (i<0 || spot_int(bot+0x1c34)!=team || spot_ptr(bot+0x1d38)!=vehicle ||
         spot_int(bot+0x1d30)!=to) return;
-    *r=(SeatRequest){player,vehicle,v.seats,bot,from,to,team,now+2200,0};
+    Addr bot_body=spot_ptr(bot+0x1d18);
+    if (!bot_body) return;
+    *r=(SeatRequest){player,vehicle,v.seats,bot,from,to,team,now+2200,0,body,bot_body};
     bool accepted=false;
     for (unsigned j=1;j<v.count;j++) if (!seat_occupant(&v,j)) {
       accepted=t5_enter(bot,vehicle,j)!=0 || seat_occupant(&v,j)==bot;
@@ -341,7 +351,8 @@ static void t5_seat(Addr player,Addr vehicle,unsigned keys,ULONGLONG now) {
   Addr bot=r->bot;
   if (now>=r->expires || r->player!=player || r->vehicle!=vehicle || r->seats!=v.seats ||
       r->team!=team || r->to>=v.count || r->from>=v.count || (from!=r->from && from!=r->to) ||
-      t5_owned(bot)<0 || spot_int(bot+0x1c34)!=team) goto cancel;
+      t5_owned(bot)<0 || spot_int(bot+0x1c34)!=team ||
+      spot_ptr(player+0x1d18)!=r->player_body || spot_ptr(bot+0x1d18)!=r->bot_body) goto cancel;
   Addr other=spot_ptr(bot+0x1d38);
   if (other && other!=vehicle && other!=spot_ptr(bot+0x1d18)) goto cancel;
   if (from==r->from) {
@@ -354,6 +365,9 @@ static void t5_seat(Addr player,Addr vehicle,unsigned keys,ULONGLONG now) {
     r->retry_at=0;
   }
   if (!seat_occupant(&v,r->from) && now>=r->retry_at) {
+    /* A synchronous entry can detach either soldier or replace the seat table. */
+    if (spot_ptr(player+0x1d18)!=r->player_body || spot_ptr(bot+0x1d18)!=r->bot_body ||
+        spot_ptr(vehicle+0x1c0)!=v.seats || seat_occupant(&v,r->to)!=player) goto cancel;
     r->retry_at=now+150;
     t5_claim_enter(bot,vehicle,r->from);
   }
@@ -372,11 +386,14 @@ cancel:
    period before asking one already mounted friendly passenger to drive. */
 static void t5_vacancy(Addr player,Addr vehicle,ULONGLONG now) {
   unsigned seat=vehicle ? spot_int(player+0x1d30) : UINT32_MAX;
-  if (!vehicle || !seat || t5_swap.vehicle || player!=t5_driver.player || vehicle!=t5_driver.vehicle)
+  Addr body=vehicle ? spot_ptr(player+0x1d18) : 0;
+  if (!body || body!=t5_driver.body || !seat || t5_swap.vehicle ||
+      player!=t5_driver.player || vehicle!=t5_driver.vehicle)
     t5_driver.due=0;
   else if (!t5_driver.seat)
     t5_driver.due=now+t5_driver_delay;
   t5_driver.player=player;
+  t5_driver.body=body;
   t5_driver.vehicle=vehicle;
   t5_driver.seat=seat;
 }
@@ -384,11 +401,11 @@ static void t5_vacancy(Addr player,Addr vehicle,ULONGLONG now) {
 static void t5_takeover(Addr player,Addr vehicle) {
   CrewSnapshot v={0};
   unsigned team=spot_int(player+0x1c34),seat=spot_int(player+0x1d30);
-  if (!playing_team(team) || !seat || !t5_vehicle(vehicle,&v) || seat>=v.count ||
+  if (!playing_team(team) || !seat || !spot_ptr(player+0x1d18) || !t5_vehicle(vehicle,&v) || seat>=v.count ||
       seat_occupant(&v,seat)!=player || seat_occupant(&v,0)!=0) return;
   for (unsigned j=1;j<v.count;++j) {
     Addr p=seat_occupant(&v,j);
-    if (p==player || t5_owned(p)<0 || spot_ptr(p+0x1d38)!=vehicle ||
+    if (p==player || t5_owned(p)<0 || !spot_ptr(p+0x1d18) || spot_ptr(p+0x1d38)!=vehicle ||
         spot_int(p+0x1d30)!=j || spot_int(p+0x1c34)!=team) continue;
     t5_claim_enter(p,vehicle,0);
     plog("test5 takeover seat=%u confirmed=%u",j,seat_occupant(&v,0)==p);
@@ -400,13 +417,13 @@ static void t5_takeover(Addr player,Addr vehicle) {
    team, live seats, entity data and the current occupant before calling the
    game's own functions. A completely empty friendly behemoth is eligible. */
 static bool a5_board(Addr player,unsigned team) {
-  unsigned n=spot_int(repair_mod+0x7c25dd0);
+  unsigned n=spot_int(repair_mod+A5_RVA(0x7c25dd0,0x7c45cbc));
   if (n>512 || !spot_ptr(player+0x1d18) || t5_mounted(player)) return false;
   Addr full=0,bot=0,table=0;
   unsigned first=0;
   for (unsigned i=0;i<n;i++) {
     CrewSnapshot row,v={0};
-    if (!spot_read(repair_mod+0x78f50c0+i*sizeof row,&row,sizeof row) || !row.entity ||
+    if (!spot_read(repair_mod+A5_RVA(0x78f50c0,0x77675a0)+i*sizeof row,&row,sizeof row) || !row.entity ||
         row.team!=team || !a5_giant(row.entity,team) || !t5_vehicle(row.entity,&v) ||
         row.seats!=v.seats || row.count!=v.count) continue;
     for (unsigned j=0;j<v.count;j++) {
@@ -477,9 +494,9 @@ static void t5_measure_gap(LONG64 start,DWORD tid) {
 static void t5_handle_roster(Addr manager,Addr slots,unsigned count) {
   static bool held;
   ULONGLONG now=GetTickCount64();
-  if (spot_ptr(repair_mod+MSK_SITE(0x3e6be8,0x3f66b0,0x4efab8))!=t5_host) return;
-  t5_check_team(slots,count,now);
+  if (spot_ptr(repair_mod+MSK_SITE(0x3e6be8,0x3f66b0,A5_HOST_BASE))!=t5_host) return;
   t5_update_world(manager,slots,count,now);
+  t5_check_team(slots,count,now);
   if (alpha_server) {
     t5_server_input(slots,count,now);
     return;
@@ -489,7 +506,7 @@ static void t5_handle_roster(Addr manager,Addr slots,unsigned count) {
   unsigned slot=t5_local_slot;
   T5BotView live;
   if (!local || slot>=count || spot_ptr(slots+8*slot)!=local ||
-      spot_ptr(local+0x38)!=spot_ptr(repair_mod+MSK_SITE(0x74c1038,0x7a52d98,0x7c196d8)) ||
+      spot_ptr(local+0x38)!=spot_ptr(repair_mod+MSK_SITE(0x74c1038,0x7a52d98,A5_LOCAL_ID)) ||
       !t5_player_view(local,&live) || live.slot!=slot) {
     t5_swap=(SeatRequest){0};
     Addr none=0;
@@ -535,7 +552,7 @@ static void t5_handle_roster(Addr manager,Addr slots,unsigned count) {
 static void t5_roster(Addr manager,Addr slots,unsigned count) {
   if (alpha_ai) __atomic_add_fetch(&t5_list_epoch,1,__ATOMIC_RELAXED);
   LONG64 start=spot_enter();
-  ((void (*)(Addr,Addr,unsigned))(repair_mod+MSK_SITE(0xa5b60,0xa6040,0xdfe00)))(manager,slots,count);
+  ((void (*)(Addr,Addr,unsigned))(repair_mod+MSK_SITE(0xa5b60,0xa6040,A5_RVA(0xdfe00,0xe3740))))(manager,slots,count);
   LONG64 elapsed=spot_enter()-start;
   if (alpha_ai) t5_measure_gap(start,GetCurrentThreadId());
   ++t5_native_roster.calls;
@@ -546,7 +563,7 @@ static void t5_roster(Addr manager,Addr slots,unsigned count) {
 
 static int t5_name(char *out,size_t size,const char *format,unsigned number) {
   if (!number || number>255 || size!=24)
-    return ((int (*)(char *,size_t,const char *,unsigned))(repair_mod+MSK_SITE(0x38460,0x38510,0x41780)))(out,size,format,number);
+    return ((int (*)(char *,size_t,const char *,unsigned))(repair_mod+MSK_SITE(0x38460,0x38510,A5_RVA(0x41780,0x42a60))))(out,size,format,number);
   unsigned slot=number<=name_count ? name_slot(number-1,name_count,0) :
     name_count+name_slot(number-1-name_count,255-name_count,0);
   return snprintf(out,size,"%s",bot_names[slot]);
@@ -593,10 +610,10 @@ static void t5_setup_priority(Addr mod,Addr host,const WCHAR *config,bool native
     plog("test5 elite stage=role_selector_unavailable");
   t5_enter=(NativeSeatEnter)(t5_host+0xd48d60);
   t5_change=(NativeTeam)(t5_host+0x1580730);
-  t5_squad=(unsigned (*)(Addr))(mod+MSK_SITE(0x99d30,0x99da0,0xd22d0));
+  t5_squad=(unsigned (*)(Addr))(mod+MSK_SITE(0x99d30,0x99da0,A5_RVA(0xd22d0,0xd5930)));
   t5_set_squad=(BYTE (*)(Addr,Addr,unsigned,unsigned))(t5_host+0x1580600);
   t5_assign=(void (*)(Addr,unsigned))(t5_host+0xd56200);
-  t5_leave=(void (*)(unsigned,unsigned))(mod+MSK_SITE(0x14be30,0x14c310,0x189f70));
+  t5_leave=(void (*)(unsigned,unsigned))(mod+MSK_SITE(0x14be30,0x14c310,A5_RVA(0x189f70,0x18d960)));
 }
 
 static bool test5_priority_start(Addr mod,const WCHAR *config) {

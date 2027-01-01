@@ -123,7 +123,7 @@ static bool t5_cavalry(Addr target,Addr body,unsigned bot,const SpotVec *pos,
       rider.vehicle==body || rider.slot>=255 || !playing_team(rider.team) ||
       (spot_ptr(spot_ptr(rider.vehicle+0x210))!=t5_host+0x2cd8758 && /* ServerHorseHealthComponent */
        t5_model(rider.vehicle)!=CLAIM_HORSE)) return true;
-  Addr shooter=spot_ptr(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,0x75bfb00)+8*bot);
+  Addr shooter=spot_ptr(repair_mod+MSK_SITE(0x74c0840,0x75e3df0,A5_PLAYERS)+8*bot);
   if (t5_owned(shooter)!=(int)bot || !t5_player_view(shooter,&infantry) ||
       !infantry.body || (infantry.vehicle && infantry.vehicle!=infantry.body) ||
       infantry.team!=3-rider.team) return true;

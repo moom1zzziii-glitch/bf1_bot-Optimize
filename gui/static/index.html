@@ -133,10 +133,10 @@
             <p>等房主进图，确认双方使用相同的 Alpha 版本和资源方案。粘贴房主地址后，点下方「启动并加入好友」。</p>
             <div class="row">
               <label for="friendAddress">房主地址</label>
-              <input id="friendAddress" type="text" maxlength="40" autocomplete="off" spellcheck="false"
-                     placeholder="例如 192.168.1.20:25200" aria-describedby="friendHint">
+              <input id="friendAddress" type="text" maxlength="264" autocomplete="off" spellcheck="false"
+                     placeholder="例如 bf1.example.com:25200" aria-describedby="friendHint">
             </div>
-            <p id="friendHint" role="status">也可以只填 IPv4，默认端口 25200。加入时不部署本机对局设置。</p>
+            <p id="friendHint" role="status">支持 IPv4 或域名，默认端口 25200。加入时不部署本机对局设置。</p>
             <label class="row" id="joinEliteOption" hidden><input type="checkbox" id="joinElitePlayers">房主已开启「玩家精英兵」</label>
           </div>
         </div>
@@ -219,7 +219,7 @@
             <button id="btnInspectDir">扫描目录</button><button id="btnLoadFromGame">从游戏读取配置</button></div>
           <p id="directoryInfo"></p>
           <details><summary>原版离线模组导入</summary>
-            <p>请先退出游戏。支持 v0.3、v0.4 测试4 / 测试5 和 v0.4 / v0.5 Alpha。可填原包 ZIP 或解压后的 Alpha 目录。v0.5 不兼容旧存档，升级将分开备份旧进度，保留个人设置。</p>
+            <p>请先退出游戏。支持 v0.3、v0.4 测试4 / 测试5 和 Alpha v0.4、v0.5、v0.5.1。可填原包 ZIP 或解压后的 Alpha 目录。升级至 v0.5.1 时保留 v0.5 存档，单独备份不兼容的 v0.4 存档。</p>
             <div class="row"><input id="modZipInput" type="text" aria-label="原版模组 ZIP 或目录路径" placeholder="粘贴 ZIP 或 Alpha 目录完整路径"><button id="btnImportMod">导入模组</button></div>
             <p id="importStatus" role="status" hidden></p>
           </details>

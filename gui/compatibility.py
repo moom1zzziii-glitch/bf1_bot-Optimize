@@ -1,6 +1,7 @@
 """Offline file identity and pairing. Also called by both PowerShell entry points."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -9,24 +10,56 @@ import sys
 
 
 _header = Path(__file__).with_name("upstreams.h").read_text(encoding="ascii")
-_values = dict(re.findall(r'^#define (V0[345]_\w+) "([^"]+)"$', _header, re.M))
+_values = dict(re.findall(r'^#define (V0\d+_\w+) "([^"]+)"$', _header, re.M))
 # Test 4 and 5 share the same executable. Only the upstream DLL identifies the build.
 V03, V04 = "v0.3", "v0.4"
 TEST4, TEST5 = "v0.4-test4", "v0.4-test5"
 ALPHA = "v0.4-alpha"
 ALPHA5 = "v0.5-alpha"
-ALPHAS = (ALPHA, ALPHA5)
+ALPHA51 = "v0.5.1-alpha"
+ALPHA5_SERIES = (ALPHA5, ALPHA51)
+ALPHAS = (ALPHA, *ALPHA5_SERIES)
 NATIVE_VERSIONS = (TEST4, TEST5, *ALPHAS)
 LSX_FILE = "2042LSX.dll"
 LSX_HASH = _values["V04_LSX"]
 HOSTS = {V03: _values["V03_HOST"], V04: _values["V04_HOST"]}
 HOST_HASH = {V03: _values["V03_EXE"], V04: _values["V04_EXE"], ALPHA: _values["V04_ALPHA_EXE"]}
 DLL_HASH = {V03: _values["V03_DLL"], TEST4: _values["V04_DLL"], TEST5: _values["V04_TEST5_DLL"],
-            ALPHA: _values["V04_ALPHA_DLL"], ALPHA5: _values["V05_ALPHA_DLL"]}
+            ALPHA: _values["V04_ALPHA_DLL"], ALPHA5: _values["V05_ALPHA_DLL"],
+            ALPHA51: _values["V051_ALPHA_DLL"]}
 NAV_FILE = "navigation.bf1pack"
-NAV_ENTRIES = {V03: 3598, TEST4: 3853, TEST5: 3897, ALPHA: 3897, ALPHA5: 3897}
+NAV_ENTRIES = {V03: 3598, TEST4: 3853, TEST5: 3897, **dict.fromkeys(ALPHAS, 3897)}
 NAV_HEADER = struct.Struct("<8sIIIIQ")
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _volume_info(path):
+    """Query the enclosing volume, including drives mounted in a directory."""
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    mount = ctypes.create_unicode_buffer(32768)
+    fs = ctypes.create_unicode_buffer(64)
+    serial = ctypes.c_ulong()
+    if not kernel.GetVolumePathNameW(str(path), mount, len(mount)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not kernel.GetVolumeInformationW(mount, None, 0, ctypes.byref(serial), None, None, fs, len(fs)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return fs.value.upper(), serial.value
+
+
+def alpha_root(game):
+    """Keep all mode directories together on a volume that supports links."""
+    if os.name != "nt" or not game.is_dir():
+        return game
+    fs, serial = _volume_info(game)
+    if fs != "EXFAT":
+        return game
+    local = Path(os.environ["LOCALAPPDATA"]).resolve()
+    if _volume_info(local)[0] != "NTFS":
+        raise OSError("游戏在 exFAT 盘，Alpha 优化需要本机 NTFS 用户目录来保存独立配置和共享组件。")
+    identity = f"{serial:08x}:{os.path.normcase(str(game.resolve()))}"
+    key = hashlib.blake2s(identity.encode("utf-8"), digest_size=10).hexdigest()
+    return local / "BF1BOT-AI-Patch" / "Alpha" / key
 
 
 def host_family(upstream):
@@ -34,7 +67,7 @@ def host_family(upstream):
 
 
 def required_host(upstream):
-    # Alpha v0.4 and v0.5 share the same host. Only the DLL distinguishes them.
+    # All Alpha releases share the same host. Only the DLL distinguishes them.
     return ALPHA if upstream in ALPHAS else host_family(upstream)
 
 
@@ -207,7 +240,7 @@ def resolve_compatibility(game_dir):
         legacy or (native and upstream in (TEST5, *ALPHAS)), unavailable)
     add(("friends",), native and upstream in ALPHAS,
         reason or "好友联机需要配套的 MSK Alpha 原版文件。")
-    add(("UseDedicatedServer",), native and upstream == ALPHA5, reason or "独立服务器需要 MSK v0.5 Alpha。")
+    add(("UseDedicatedServer",), native and upstream in ALPHA5_SERIES, reason or "独立服务器需要 MSK Alpha v0.5 或 v0.5.1。")
     add(("test5_ai",), native and tuned, reason or "需要测试5 专用 AI 优化入口。")
     add(("test5_rules",), native and revision >= 5, reason or "需要测试5 兵种与载具规则版。")
     add(("test5_priority",), native and revision >= 4, reason or "需要测试5 小队与载具版。")
@@ -226,6 +259,11 @@ def resolve_compatibility(game_dir):
 # These hashes authorize *backup* of existing entries during installation only.
 # Only the exact TEST5 upstream and the package's own proxy may be installed.
 ALPHA_SOLO_BACKUPS = {
+    "b092b88f00d644cb561aa3fe9214dacc59b49a6b360d556bb2259ec5bee932eb": "dinput8.dll.alpha-v082.bak",
+    "46e26adf294610d80595ca3f80d278566d083919b02cc7fcfa1a3531a7e9c0b2": "dinput8.dll.alpha-v081-exfat.bak",
+    "790df3a10da4394043b0b6e9a0e934f4fe238de3cc6eef7d097e65b240975367": "dinput8.dll.alpha-v081.bak",
+    "e5127091591ace28d0f7dd9c6a7f53fb5047ce6e80435f2dbfa6850966a646ab": "dinput8.dll.alpha-v080-msk051.bak",
+    "c17f590da35238db9e33bd164920d12bc8ff6b5b6ea755d7bc7f39a02217b870": "dinput8.dll.alpha-v080-links.bak",
     "a2d77b0a67a60f93ac98cf1da7e6b490322396160b7566f2c3b95457bb849450": "dinput8.dll.alpha-v080-player.bak",
     "dc7071af12095055b3af84780ec9516d192d62ae51985fce00ecf7e5f069c2ad": "dinput8.dll.alpha-v080-sight.bak",
     "04987b4ffdc66c2f8c02e43790141a12c0d12938726969b6d10cf2b117e6af55": "dinput8.dll.alpha-v080-startup.bak",
@@ -234,7 +272,7 @@ ALPHA_SOLO_BACKUPS = {
     "c0e0ec277588be482c2b509e9b278820e6db705077759899c5b2ddbafc84695c": "dinput8.dll.alpha-v080-host.bak",
     "8dd42e2bfa81a2866366886748b06973a9fefb1b1bbcf672f58462a761db2457": "dinput8.dll.alpha-dedicated.bak",
     "c841978938b535a3ce42f462998e5b190df3d6809d42815dddbd26333b860ff1": "dinput8.dll.alpha-v080.bak",
-    "74b93a39e852593fc8838c712145c303ba75bc76b5026f45d5754bfb21f7c3de": "dinput8.dll.alpha-v079-dev.bak",
+    "74b93a39e852593fc8838c712145c303ba75bc76b5026f45d5754bfb21f7c3de": "dinput8.dll.alpha-v079.bak",
     "c018f42a87f775ec5260c9646a4db898abf565298812ce6585ee4e75a44a297a": "dinput8.dll.alpha-v079-release.bak",
     "aeeafb8ce56f5c1aaae30857fc3458a32d25695966bba4c33dc1896c0bcac550": "dinput8.dll.alpha-v078.bak",
     "6d02577e208ddc245e0ecc6bb0226c29b03d442fd8a9bb5edd5be0bf76d51148": "dinput8.dll.alpha-v077.bak",
@@ -283,23 +321,29 @@ def installation_info(game_dir, alpha_original=None):
     if new_host == ALPHA:
         alpha_problem = ("请从 Alpha 原包恢复配套的 2042LSX.dll。" if identify_upstream(game / LSX_FILE)["kind"] != "lsx"
                          else navigation_error(game / NAV_FILE, ALPHA))
-    alpha_version = next((result[key]["kind"] for key in ("dinput8", "bf1bot")
-                          if result[key]["kind"] in ALPHAS), None)
+    # The shared EXE and navigation pack cannot identify a missing Alpha build.
+    # Prefer the active entry, then a supplied original. Never guess v0.4.
+    alpha_version = result["dinput8"]["kind"] if result["dinput8"]["kind"] in ALPHAS else None
     if alpha_version is None and new_host == ALPHA:
-        # The shared host is insufficient to pick a replacement for a missing entry.
-        solo = game / "BF1BOT_Alpha_Solo"
-        if solo.is_dir() and not (getattr(solo.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
-            candidate = identify_upstream(solo / "bf1bot.dll")["kind"]
-            if candidate in ALPHAS:
-                alpha_version = candidate
-        if alpha_version is None and alpha_original:
+        if alpha_original:
             candidate = identify_upstream(alpha_original)["kind"]
             if candidate in ALPHAS:
                 alpha_version = candidate
-    if alpha_version is None:
-        alpha_version = ALPHA
+        elif result["bf1bot"]["kind"] in ALPHAS:
+            alpha_version = result["bf1bot"]["kind"]
+        else:
+            solo = alpha_root(game) / "BF1BOT_Alpha_Solo"
+            if solo.is_dir() and not (getattr(solo.lstat(), "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                candidate = identify_upstream(solo / "bf1bot.dll")["kind"]
+                if candidate in ALPHAS:
+                    alpha_version = candidate
+            if alpha_version is None:
+                versions = {identify_upstream(path)["kind"] for path in game.glob("dinput8*")
+                            if path.name.casefold() != "dinput8.dll"} & set(ALPHAS)
+                if len(versions) == 1:
+                    alpha_version, = versions
     return dict(result, legacy_hash=DLL_HASH[V03], test5_hash=DLL_HASH[TEST5],
-                alpha_hash=DLL_HASH[alpha_version], alpha_version=alpha_version, alpha_assets=alpha_problem is None, alpha_problem=alpha_problem,
+                alpha_hash=DLL_HASH.get(alpha_version), alpha_version=alpha_version, alpha_assets=alpha_problem is None, alpha_problem=alpha_problem,
                 test5_assets=problem is None, test5_problem=problem,
                 previous_proxy=result["dinput8"]["sha256"] in PREVIOUS_PROXIES)
 

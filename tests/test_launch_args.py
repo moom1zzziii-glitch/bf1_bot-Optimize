@@ -64,17 +64,17 @@ def main():
 
 
 class LaunchOptionsTests(unittest.TestCase):
-    def test_six_class_order_versions_and_real_data_link(self):
+    def test_touhou_order_versions_and_real_data_link(self):
         with tempfile.TemporaryDirectory() as folder:
             game = Path(folder)
             (game / "Data").mkdir()
-            name = "Example-Six-Class"
+            name = "Touhou-MarneUI-Air"
             profile = game / "ModData" / name
             patch = profile / "Patch"
             patch.mkdir(parents=True)
             (patch / "layout.toc").write_bytes(b"layout")
             (patch / "initfs_win32").write_bytes(b"init")
-            versions = ("0.5.21-6class", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5")
+            versions = ("0.5.21-6class", "0.3.2-higan-r4", "0.3.3-higan-ui", "0.1.0", "0.3.2-higan-r4", "0.3.4-air")
             names = [engine.SIX_CLASS_DEPLOY, "Example_Op6_Unified_EliteCompat", "Example_Op6_Verdun_Stage1",
                      "Example_StartScreen", "Example_Op6_Elite_Bridge", "Example_HeavyBomber_VisualLOD"]
             mods = [dict(name=engine.ELITE_AI_MOD if not i else "display", version=versions[i],

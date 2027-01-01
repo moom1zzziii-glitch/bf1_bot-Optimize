@@ -40,7 +40,7 @@ class ReleaseOperationTests(unittest.TestCase):
         header = Path(c.__file__).with_name("upstreams.h").read_text(encoding="ascii")
         for original, data in ((c.DLL_HASH[c.V03], dll), (c.HOST_HASH[c.V03], host),
                                (c.DLL_HASH[c.TEST4], v04), (c.DLL_HASH[c.TEST5], b"fifth build"),
-                               (c.DLL_HASH[c.ALPHA], b"alpha build"), (c.HOST_HASH[c.ALPHA], b"alpha host"),
+                               (c.DLL_HASH[c.ALPHA51], b"alpha 0.5.1"), (c.DLL_HASH[c.ALPHA], b"alpha build"), (c.HOST_HASH[c.ALPHA], b"alpha host"),
                                (c.LSX_HASH, b"lsx"), (c.HOST_HASH[c.V04], b"new host")):
             header = header.replace(original, hashlib.sha256(data).hexdigest())
         (gui / "upstreams.h").write_text(header, encoding="ascii")
@@ -204,6 +204,15 @@ $PackageRoot = Split-Path""", 1)
         self.assertEqual((backup / "bf1bot.dll").read_bytes(), b"fifth build")
         self.assertEqual((self.game / "config.txt").read_bytes(), before["config.txt"])
         self.assertIn("v0.4-alpha", self.run_script("uninstall", 0, "-NonInteractive", "-GameDir", self.game))
+        entry.write_bytes(b"alpha 0.5.1")
+        self.assertIn("v0.5.1-alpha", self.run_script("install", 0, "-NonInteractive", "-GameDir", self.game))
+        self.assertEqual(entry.read_bytes(), b"alpha 0.5.1")
+        self.assertIn("v0.5.1-alpha", self.run_script("uninstall", 0, "-NonInteractive", "-GameDir", self.game))
+        entry.rename(self.temp / "original.dll")
+        self.assertIn("v0.5.1-alpha", self.run_script("install", 0, "-NonInteractive", "-GameDir", self.game,
+                                                    "-AlphaOriginal", self.temp / "original.dll"))
+        self.assertEqual(entry.read_bytes(), b"alpha 0.5.1")
+        entry.write_bytes(b"alpha build")
         host.write_bytes(b"new host")
         self.assertIn("Alpha", self.run_script("install", 1, "-NonInteractive", "-GameDir", self.game))
         self.assertEqual(entry.read_bytes(), b"alpha build")

@@ -17,7 +17,7 @@ from pack_release import (CONQUEST_PLUGIN, DEV_TOOLS, ELITE_PLUGIN, ELITE_PREPAR
                           GAME_LAUNCHER, GUI_LAUNCHER, GUI_RUNTIME_VERSION, LOCAL_UPDATE, MAX_PAYLOAD_SIZE, MOD_TITLES, ONLINE_UPDATE, PROXY,
                           VERDUN_MOD, verify_archive, verify_binary_versions, verify_pair, verify_verdun)
 
-from gui.compatibility import ALPHA5, ALPHAS, ALPHA_SOLO_BACKUPS, identify_upstream
+from gui.compatibility import ALPHA5_SERIES, ALPHAS, ALPHA_SOLO_BACKUPS, identify_upstream
 from tests.navigation_fixture import navigation_pack
 
 INSTALL = "一键安装.bat"
@@ -120,8 +120,8 @@ def check_portable_gui(package, manifest, game_dir, extensions, *, test5=False, 
                         assert Path(state["game_dir"]) == game_dir and state["load_error"] is None, state
                         if alpha:
                             assert state["compatibility"]["upstream"] == alpha
-                            assert state["capabilities"]["UseDedicatedServer"]["available"] == (alpha == ALPHA5)
-                            if alpha == ALPHA5:
+                            assert state["capabilities"]["UseDedicatedServer"]["available"] == (alpha in ALPHA5_SERIES)
+                            if alpha in ALPHA5_SERIES:
                                 assert state["config"]["mod_config"]["UseDedicatedServer"] is True
                                 assert state["solo_config"]["mod_config"]["UseDedicatedServer"] is False
                                 assert state["capabilities"]["ElitePlayers"]["available"]
@@ -133,16 +133,16 @@ def check_portable_gui(package, manifest, game_dir, extensions, *, test5=False, 
                             assert mod["bots"] == 63 and mod["EliteBots"] is True
                             assert mod["SupportRadius"] is None and mod["AimErrorPercent"] is None
                             legacy_controls = ("TeamSupport", "SupportRadius", "HealBelow", "OpsCrowding")
-                            if alpha == ALPHA5:
+                            if alpha in ALPHA5_SERIES:
                                 for key in legacy_controls:
                                     assert not state["capabilities"][key]["available"], key
                             for key in ("test5_ai", "test5_diy", "test5_rules", "test5_loadout", "test5_priority",
                                         "EliteBots", "SeatPriority", "TeamPriority", "HorseAimPercent", "CavalryLagMs",
                                         "banned_weapons", "banned_gadgets", "CavalryFocusLimit", "SimulationCores",
                                         "player_damage_taken_percent", "player_damage_dealt_percent", "AimErrorBoost",
-                                        *(() if alpha == ALPHA5 else legacy_controls)):
+                                        *(() if alpha in ALPHA5_SERIES else legacy_controls)):
                                 cap = state["capabilities"][key]
-                                assert cap["available"] and cap["isolated"] and cap["solo_only"] == (alpha != ALPHA5), key
+                                assert cap["available"] and cap["isolated"] and cap["solo_only"] == (alpha not in ALPHA5_SERIES), key
                             with urlopen(url + "api/launch-options", timeout=5) as handle:
                                 opts = json.load(handle)
                                 assert opts["profile_key"] == "none" and opts["profile"]["ready"]
@@ -155,7 +155,7 @@ def check_portable_gui(package, manifest, game_dir, extensions, *, test5=False, 
                                          banned_weapons="BrowningM1917", CavalryFocusLimit=2,
                                          banned_gadgets="U_TripWireBomb,U_TripWireGas,U_TripWireBurn",
                                          player_damage_dealt_percent=130, player_damage_taken_percent=80)
-                            if alpha != ALPHA5:
+                            if alpha not in ALPHA5_SERIES:
                                 edits.update(TeamSupport=True, SupportRadius=22.5, HealBelow=86)
                             mod.update(edits)
                             def submit(route, **data):
@@ -163,7 +163,7 @@ def check_portable_gui(package, manifest, game_dir, extensions, *, test5=False, 
                                                   headers={"Content-Type": "application/json"})
                                 with urlopen(request, timeout=10) as handle:
                                     return json.load(handle)
-                            if alpha == ALPHA5:
+                            if alpha in ALPHA5_SERIES:
                                 assert state["capabilities"]["server_ai"]["available"]
                                 server = state["server_config"]
                                 assert server["mod_config"]["UseDedicatedServer"] is True
@@ -269,7 +269,7 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
         assert (game / "config.txt").read_bytes() == original and (game / "dinput8.dll").read_bytes() == entry
         assert (solo / "bf1bot.dll").read_bytes() == entry
         assert (solo / "dinput8.dll").read_bytes() == (package / PROXY).read_bytes()
-        if alpha == ALPHA5:
+        if alpha in ALPHA5_SERIES:
             server = game / "BF1BOT_Alpha_Server"
             assert (server / "dinput8.dll").read_bytes() == (package / PROXY).read_bytes()
             assert (server / "bf1bot.dll").read_bytes() == entry
@@ -282,8 +282,8 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
     check_portable_gui(package, manifest, game, extensions, alpha=alpha)
     cfg = (solo / "config.txt").read_bytes()
     assert b"EliteBots=1" in cfg and b"ElitePerTeam=2" in cfg
-    assert (b"SupportRadius=22.5" in cfg) == (alpha != ALPHA5)
-    if alpha == ALPHA5:
+    assert (b"SupportRadius=22.5" in cfg) == (alpha not in ALPHA5_SERIES)
+    if alpha in ALPHA5_SERIES:
         server_cfg = game / "BF1BOT_Alpha_Server/config.txt"
         previous = server_cfg.read_bytes()
         assert b"Count=87" in previous
@@ -301,7 +301,7 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
     fresh = game / "reextracted.exe"
     shutil.copyfile(host, fresh)
     os.replace(fresh, host)
-    modes = [solo, server_cfg.parent] if alpha == ALPHA5 else [solo]
+    modes = [solo, server_cfg.parent] if alpha in ALPHA5_SERIES else [solo]
     for folder in modes:
         assert not (folder / host.name).samefile(host)
         (folder / "bf1stats.bin").write_bytes(folder.name.encode())
@@ -332,14 +332,14 @@ def check_alpha(package, manifest, extensions, upstream, previous_proxy, zip_pat
     for folder in modes:
         assert len(list(game.glob(f"bf1bot_before_alpha_*/{folder.name}/{host.name}"))) == 1
     assert (solo / "config.txt").read_bytes() == cfg
-    if alpha == ALPHA5:
+    if alpha in ALPHA5_SERIES:
         assert server_cfg.read_bytes() == previous
         print("PASS v0.5 dedicated AI deployment and configuration isolation")
     check_log_collector(package, game, package.parent)
     bat(package, UNINSTALL, 0, "原生入口", "-GameDir", str(game))
     assert (game / "dinput8.dll").read_bytes() == entry
     assert (solo / "config.txt").read_bytes() == cfg
-    if alpha == ALPHA5:
+    if alpha in ALPHA5_SERIES:
         assert server_cfg.read_bytes() == previous
     print("PASS Alpha 卸载还原保留原版入口和各模式设置")
     # Old caches and a stray source tree in a forwarded folder must not become another user's data.

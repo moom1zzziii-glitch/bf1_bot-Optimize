@@ -8,9 +8,12 @@ typedef struct {
   Addr player, kit, primary, body;
   unsigned bot, kind;
   ULONGLONG deadline;
-  bool submitted, spawned;
+  bool submitted, spawned, sidearm;
 } T5Elite;
 static T5Elite t5_elites[2][8];
+/* Mark a life only after both the visual and live primary were verified.
+   Read by the simulation input path. The common infantry path takes no lock. */
+static Addr t5_special_life[255];
 /* Alpha loadout callbacks and the roster share elite_lock. Collect their
    diagnostics until the next observation instead of opening a file at each
    step of one build. The bounded batch retains original event timestamps. */
@@ -30,6 +33,7 @@ static T5Elite *t5_for_bot(Addr player,unsigned bot,unsigned side) {
 }
 
 static void t5_release(T5Elite *seat,ULONGLONG now,const char *reason) {
+  __atomic_store_n(&t5_special_life[seat->bot],0,__ATOMIC_RELEASE);
   plog("test5 elite bot=%u stage=%s",seat->bot,reason);
   if (!seat->spawned) t5_wait_body[seat->bot]=seat->player;
   *seat=(T5Elite){.deadline=seat->spawned ? now+elite_cooldown : 0};
@@ -109,17 +113,51 @@ static void t5_refresh(ULONGLONG now) {
        elite_mask,elite_limit,delay,weapon_count,gadget_count);
 }
 
-/* Inspect the actual map's team kits. Only indices supported by the native
-   special-class path and recognized asset names are eligible. */
+/* The stock teams put both MG 08/15 and Villar Perosa on the same Sentry
+   row. Use the real unlock, never a guessed seventh team row. */
+static Addr t5_option(Addr entries,unsigned n,const char *wanted) {
+  if (!entries || n>256) return 0;
+  for (unsigned j=0;j<n;j++) {
+    char name[192];
+    Addr item=spot_ptr(entries+8*j);
+    if (item && elite_read_name(item,name,sizeof name) && !_stricmp(name,wanted)) return item;
+  }
+  return 0;
+}
+
+/* Stock special classes are in 6..11. Some six-class team definitions
+   put the separate Villar Perosa kit in the unused pilot row or append it.
+   Never interpret a real pilot or an arbitrary extra class as an elite. */
 static unsigned t5_pick(Addr rows, unsigned count, unsigned side, T5Elite *seat) {
   unsigned candidates[ELITE_KIND_COUNT] = {0};
-  for (unsigned i=6;i<count && i<=11;i++) {
+  unsigned separate=0;
+  for (unsigned i=5;i<count && i<=12;i++) {
     Addr kit = spot_ptr(rows+8*i);
     bool variant = false;
-    unsigned k = kit ? elite_type(kit,&variant) : ELITE_KIND_COUNT;
-    if (k < ELITE_KIND_COUNT && (elite_mask & (1u<<k)) &&
-        !path_in_list(elite_primary_paths[k],banned_weapons,weapon_count) &&
-        elite_choices(kit,0x30) && (!candidates[k] || variant)) candidates[k]=i;
+    unsigned k = kit ? elite_type_for(kit,&variant,true) : ELITE_KIND_COUNT;
+    if ((i==5 || i==12) && (!alpha5 || k!=ELITE_KIND_SENTRY_SMG)) continue;
+    if (k>=ELITE_KIND_COUNT || !elite_choices(kit,0x30)) continue;
+    if (k==ELITE_KIND_SENTRY || k==ELITE_KIND_SENTRY_SMG) {
+      Addr items=elite_choices(kit,0x50);
+      unsigned n=items ? spot_int(items-4) : 0;
+      const unsigned smg=ELITE_KIND_SENTRY_SMG;
+      if (k==ELITE_KIND_SENTRY && (elite_mask&1) && !weapon_is_banned(elite_primary_paths[k]) &&
+          (!candidates[k] || variant) && t5_option(items,n,elite_primary_paths[k])) candidates[k]=i;
+      if ((elite_mask&(1u<<smg)) && !weapon_is_banned(elite_primary_paths[smg]) &&
+          t5_option(items,n,elite_primary_paths[smg])) {
+        if (k==smg) separate=i;
+        else if (!candidates[smg] || variant) candidates[smg]=i;
+      }
+    } else if ((elite_mask & (1u<<k)) && !weapon_is_banned(elite_primary_paths[k]) &&
+               (!candidates[k] || variant)) candidates[k]=i;
+  }
+  if (separate) {
+    /* Expanded slots 5 and 12 are asset selectors only. Do not give MSK
+       a pilot or an out-of-range class for the infantry behavior table. */
+    bool suffix=false;
+    if ((separate>=6 && separate<=11) || (count>8 &&
+        elite_type_for(spot_ptr(rows+8*8),&suffix,true)==ELITE_KIND_SENTRY))
+      candidates[ELITE_KIND_SENTRY_SMG]=separate;
   }
   /* Native validation can rebuild a pending selection. Never rotate it
      to a different class while an earlier grant is still outstanding. */
@@ -198,7 +236,8 @@ static unsigned t5_choose(Addr player, unsigned bot, Addr rows, unsigned ordinar
     if (kit && t5_stage_kit(player,bot,side,rows,kit)) {
       seat->kit=kit;
       seat->primary=0;
-      ordinary=index | 0x100;
+      unsigned behavior=(index==5 || index==12) ? 8 : index;
+      ordinary=behavior | 0x100;
       plog("test5 elite team=%u bot=%u kit=%s index=%u stage=selected",side+1,bot,elite_names[seat->kind],index);
     } else if (kit) {
       t5_release(seat,now,"role_unavailable");
@@ -240,7 +279,32 @@ typedef struct {
 _Static_assert(offsetof(T5Pool,entries)==0x30 && offsetof(T5Pool,count)==12,"MSK pool layout");
 
 static void t5_filter(Addr player, unsigned cls, unsigned slot, T5Pool *pool) {
-  if (cls >= 4 || !pool->count || pool->count>256 || pool->bot>=255) return;
+  if (!pool->count || pool->count>256 || pool->bot>=255) return;
+  if (cls>=4) {
+    if (slot>1 || cls<6 || cls>11) return;
+    unsigned side=spot_int(player+0x1c34)-1;
+    if (side>=2) return;
+    AcquireSRWLockShared(&elite_lock);
+    T5Elite *seat=t5_for_bot(player,pool->bot,side);
+    if (seat && seat->kit && !seat->spawned && t5_plan[pool->bot].assigned_elite &&
+        t5_plan[pool->bot].cls==cls && t5_plan[pool->bot].player==player) {
+      unsigned kind=seat->kind;
+      const char *wanted=NULL;
+      if (slot==0 && (kind==ELITE_KIND_SENTRY || kind==ELITE_KIND_SENTRY_SMG))
+        wanted=elite_primary_paths[kind];
+      if (slot==1 && kind==ELITE_KIND_RAIDER) wanted=elite_ai_paths[ELITE_KIND_RAIDER];
+      if (wanted && !weapon_is_banned(wanted)) {
+        Addr match=t5_option(pool->entries,pool->count,wanted);
+        if (match) {
+          t5_candidates[0]=match;
+          pool->entries=(Addr)t5_candidates;
+          pool->count=1;
+        }
+      }
+    }
+    ReleaseSRWLockShared(&elite_lock);
+    return;
+  }
   AcquireSRWLockShared(&elite_lock);
   plan_is_bot=t5_plan[pool->bot].player==player && player!=0;
   plan_side=t5_plan[pool->bot].side;
@@ -314,6 +378,10 @@ static BYTE t5_confirm(Addr player, unsigned bot, Addr rows, Addr end) {
           (!_stricmp(primary,elite_primary_paths[kind]) || !_stricmp(primary,elite_ai_paths[kind])) &&
           !weapon_is_banned(primary)) {
         seat->primary=asset;
+        seat->sidearm=kind==ELITE_KIND_RAIDER && end-rows>=2*0x60 &&
+          !weapon_is_banned(elite_ai_paths[kind]) &&
+          elite_read_name(spot_ptr(rows+0x60+8),primary,sizeof primary) &&
+          !_stricmp(primary,elite_ai_paths[kind]);
         plog("test5 elite bot=%u kit=%s stage=primary_verified",bot,elite_names[kind]);
       } else {
         t5_release(seat,GetTickCount64(),"loadout_rejected");
