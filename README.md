@@ -4,6 +4,8 @@
 
 **[下载 v0.8.3 纯净分享版（Windows x64）](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.8.3/BF1BOT-AI-Patch-v0.8.3-win-x64.zip)** · [正式发布页](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/tag/v0.8.3) · [SHA256SUMS.txt](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/download/v0.8.3/SHA256SUMS.txt) · [校验方法](docs/镜像下载与校验.md)
 
+**[试用 v0.8.4-beta.2 单人离线预览版](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/releases/tag/v0.8.4-beta.2)**　适用于 MSK Alpha 0.5 和 0.5.1。调整坦克猎人架枪与近战切枪、喷火兵预热和人机角色名，修复重新解压后的安装问题。已通过离线程序测试，实战效果待验证。只使用人机优化无需安装其他模组。
+
 [新手指南](release/新手请先看.txt) · [控制台设置](docs/GUI使用说明.md) · [版本记录](docs/CHANGELOG.md) · [反馈问题](https://github.com/moom1zzziii-glitch/bf1_bot-Optimize/issues/new?template=bug_report.md)
 
 ## v0.8.3 更新
