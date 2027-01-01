@@ -66,6 +66,29 @@ static void preheat_test(Addr cmd,Addr bot,Addr foe) {
   for(unsigned ms=0;ms<=1700;ms+=20)assert(engagement(85000+ms,12)==1);
   assert(!engagement(86720,25));
   assert(a5_flame_hot==prev+2);
+  /* Reproduce a long lateral sweep through ignition on the same enemy.
+     A missing target or a turn past the enemy must still close the valve. */
+  downs=ups=0;
+  range=12;ai_axis=0;memset(ai_key,0,sizeof ai_key);
+  starts=a5_flame;
+  LONG sustained=a5_flame_second;
+  for(unsigned ms=0;ms<=1500;ms+=20) {
+    AT(float,cmd,0x4f0)=ms>=60 && ms<780 ? .72f : 0;
+    a5_fire_at(bot,cmd,290000+ms);
+    assert(ai_key[0] && ai_axis==1 && downs==1 && !ups);
+  }
+  assert(a5_flame==starts+1 && a5_flame_hot==prev+3 && a5_flame_second==sustained+1 && a5_flame_rescued>0);
+  AT(float,cmd,0x4f0)=3.0f;
+  a5_fire_at(bot,cmd,291520);assert(!ai_key[0] && !ai_axis && ups==1);
+  AT(float,cmd,0x4f0)=0;
+  a5_fire_at(bot,cmd,292000);assert(ai_key[0]);
+  AT(float,cmd,0x4f0)=.72f;
+  for(unsigned ms=20;ms<=840;ms+=20) {
+    a5_fire_at(bot,cmd,292000+ms);assert(ai_key[0]);
+  }
+  a5_fire_at(bot,cmd,292860);assert(!ai_key[0]);
+  AT(float,cmd,0x4f0)=0;
+  puts("Flame: 720 ms lateral sweep through ignition, one continuous press, hard turn and stale alignment release OK");
   puts("Flame: 500 ms crossed twice, held through aim drift, dropped target sample, rifle pause, persistent and fresh buffers OK");
 }
 
@@ -126,6 +149,60 @@ static void tank_hunter_test(Addr bot,Addr body,Addr primary,Addr shotgun,T5Elit
   a5_tracks[0]=(A5Track){0};
   assert(!engagement(104000,42)&&ai_key[6]&&a5_at_no_pose);
   assert(!engagement(107000,42)&&!ai_key[6]);
+  /* The offline Tankgewehr registers an entity, not a support component.
+     Read the game acknowledgement on a later frame. Do not manufacture it. */
+  bool old_server=alpha_server,old_client=alpha_client;
+  Addr old_human=t5_human;
+  t5_human=roster[0];
+  alpha_server=alpha_client=false;
+  a5_bipod_layout_ready=true;
+  AT(Addr,body,0x80)=(Addr)character;
+  AT(unsigned,state,0x78)=2;
+  AT(Addr,body,0x538)=(Addr)support+0x58;
+  memset(support,0,sizeof support);
+  AT(Addr,support,0)=t5_host+0x2cc19b0;
+  AT(Addr,support,0x58)=t5_host+0x2cc1ab8;
+  AT(Addr,t5_host,0x2cc1ab8)=t5_host+0x1a15880;
+  AT(Addr,support,0x68)=body;
+  AT(unsigned,t5_host,0x34a5320)=0x180;
+  Addr cmd=repair_mod+A5_INPUTS;
+  BYTE *signal=(BYTE *)(((cmd+15)&~(Addr)15)+0x180+0xef);
+  signal[0]=0;signal[-1]=0xa2;signal[1]=0xa3;
+  seat->sidearm=true;
+  a5_tracks[0]=(A5Track){0};
+  LONG prior=a5_at_shot;
+  assert(!engagement(110000,45)&&!*signal);
+  assert(!engagement(110200,45)&&*signal&&!ai_key[9]);
+  assert(!engagement(111600,45)&&*signal&&!AT(BYTE,support,0x70)&&a5_at_shot==prior);
+  AT(BYTE,support,0x70)=1;
+  assert(!engagement(111620,45)&&*signal&&ai_key[8]);
+  AT(float,cmd,0x4f0)=.42f;
+  assert(!engagement(111960,45)&&*signal&&a5_at_shot==prior);
+  AT(float,cmd,0x4f0)=0;
+  assert(engagement(111980,45)==1&&*signal&&a5_at_shot==prior+1);
+  assert(!engagement(112020,45)&&*signal);
+  /* Already prone at entry: no synthetic stand toggle before switching. */
+  assert(engagement(112120,6)==4&&!*signal&&!ai_key[8]&&!ai_key[6]);
+  assert(!engagement(112140,6));
+  active_weapon=shotgun;assert(engagement(112820,6)==1);
+  active_weapon=primary;
+  AT(Addr,support,0x68)=bot;
+  assert(!engagement(115000,35)&&!*signal);
+  AT(Addr,support,0x68)=body;
+  assert(!engagement(117000,35)&&!*signal);
+  assert(!engagement(117220,35)&&*signal);
+  AT(Addr,bot,0x1d18)=0;
+  assert(!engagement(117230,35)&&!*signal);
+  AT(Addr,bot,0x1d18)=body;
+  assert(signal[-1]==0xa2&&signal[1]==0xa3&&a5_at_entity&&a5_at_requests&&!a5_at_signal_error);
+  alpha_client=true;assert(!a5_bipod_input(cmd,true)&&!*signal);
+  alpha_client=false;alpha_server=true;assert(!a5_bipod_input(cmd,true)&&!*signal);
+  alpha_client=old_client;alpha_server=old_server;
+  t5_human=old_human;
+  AT(Addr,body,0x538)=AT(Addr,body,0x80)=0;
+  AT(unsigned,t5_host,0x34a5320)=0;
+  a5_bipod_layout_ready=false;
+  puts("Tank hunter: prone, still, entity request, wait for acknowledgement, fire, sidearm, detached owner and respawn OK");
   a5_at_layout_ready=false;
   a5_tracks[0]=(A5Track){0};
   puts("Tank hunter: stand/crouch -> prone -> real support -> fire -> close shotgun x2 -> reload -> return; separate timers and ownership OK");

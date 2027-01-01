@@ -1,6 +1,9 @@
 /* Separate server and client strings, with the client HUD holding its own
    preformatted copy. The test must update all of them without pressing Tab. */
 static unsigned hud_callbacks,formatted;
+static void test_squad_assign(Addr out,Addr player) {
+    strcpy((char*)out,(const char*)spot_ptr(player+0x18));
+}
 static void test_name_set(Addr string,const char *begin,const char *end) {
     Addr *p=(Addr *)string;
     assert(end>=begin && (size_t)(end-begin)<128);
@@ -76,6 +79,26 @@ static void test_all_labels(T5Roster *view,Addr ordinary,Addr recon,Addr rare) {
     a5_name_tick_cb(h+offset);
     assert(hud_callbacks==2 && !strcmp((char *)spot_ptr(h+0x18),"Local"));
     assert(spot_ptr(c+0x38)==T5_BOT_BASE+1 && spot_ptr(h+0x38)==91);
+    a5_assign_squad_player=test_squad_assign;
+    char result[24];
+    AT(unsigned,c,0x1d08)=view->bots[0].slot+1;
+    a5_squad_member((Addr)result,c);
+    assert(!strcmp(result,"label") && !a5_score_entries[0].showcase);
+    AT(unsigned,c,0x1d08)=view->bots[0].slot;
+    a5_squad_member((Addr)result,h);
+    assert(!strcmp(result,"Local") && !a5_score_entries[0].showcase);
+    a5_squad_member((Addr)result,c);
+    assert(!strcmp(result,"jacket") && !strcmp((char*)(ui+0x2f6),"jacket"));
+    assert(!strcmp((char*)spot_ptr(server+0x18),"label") && a5_squad_changed==1);
+    t5_role_names(view);
+    a5_check_after[0]=0;a5_name_tick_cb(ui);
+    assert(!strcmp((char*)(ui+0x2f6),"jacket") && a5_score_entries[0].showcase);
+    char board[24];
+    assert(a5_board_label(c,"label",5,board) && !strcmp(board,"jacket"));
+    a5_clear_board();
+    t5_role_names(view);a5_name_tick_cb(ui);
+    assert(!strcmp((char*)(ui+0x2f6),"label") && !a5_score_entries[0].showcase);
+    puts("Best squad: battle elite, restored presentation class, repeated HUD copy, stale slot, human and round transition OK");
     t5_elites[1][0]=(T5Elite){0};
     AT(Addr,server,0x11a8)=ordinary;
     t5_role_names(view);
@@ -88,7 +111,16 @@ static void test_all_labels(T5Roster *view,Addr ordinary,Addr recon,Addr rare) {
     t5_role_names(view);a5_name_tick_cb(ui);
     assert(!strcmp((char*)spot_ptr(server+0x18),"RedLynx") &&
            !strcmp((char*)spot_ptr(c+0x18),"RedLynx") && !strcmp((char*)(ui+0x2f6),"RedLynx"));
+    a5_clear_board();
+    Addr living=view->bots[0].body;
+    view->bots[0].body=AT(Addr,server,0x1d18)=0;
+    AT(Addr,server,0x11a8)=recon;
+    memset(t5_labels,0,sizeof t5_labels);
+    t5_role_names(view);a5_name_tick_cb(ui);
+    assert(a5_board_published==1 && !strcmp((char*)(ui+0x2f6),"jacket"));
+    view->bots[0].body=AT(Addr,server,0x1d18)=living;
     a5_clear_board();a5_board_ready=a5_names_ready=false;
+    puts("Best squad: known ordinary role available before first body, no previous map required");
     free((void*)spot_ptr(server+0x18));free((void*)spot_ptr(c+0x18));free((void*)spot_ptr(h+0x18));
     memset((void*)(server+0x18),0,24);AT(Addr,server,0x11a8)=0;
     alpha_server=true;

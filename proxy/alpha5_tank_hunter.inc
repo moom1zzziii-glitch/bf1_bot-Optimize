@@ -18,7 +18,19 @@ static bool a5_support_layout(Addr host) {
     spot_bytes(host+0xeba260,"\x8b\x41\x78\xc3",4);
 }
 
-typedef struct { bool can,active,entering; } A5Support;
+/* The tank rifle can register ServerBipodEntity instead of the generic
+   support component. Both use the same soldier slot but different owners
+   and status fields. Check the ordinary input serializer and reader too. */
+static bool a5_bipod_layout(Addr host) {
+  return spot_bytes(host+0x155c5e8,"\x48\x8d\x05\xc1\x53\x76\x01\x48\x89\x07",10) &&
+    spot_bytes(host+0x155c5fc,"\x48\x8d\x05\xb5\x54\x76\x01\x48\x89\x47\x58\x48\x89\x4f\x68\x88\x4f\x70",18) &&
+    spot_bytes(host+0x15663a5,"\x48\x8d\x57\x58\x48\x8d\x8b\xc0\x04\x00\x00\x48\x89\x5f\x68\xe8\x97\xae\xc4\xff",20) &&
+    spot_bytes(host+0x1a15880,"\x0f\xb6\x41\x18\xc3",5) &&
+    spot_bytes(host+0x1819ff0,"\x0f\xb6\x41\x31\x4c\x8d\x42\x0f\x8b\x15\x22\xb3\xc8\x01\x49\x83\xe0\xf0\x41\x88\x84\x10\xef\x00\x00\x00\xc3",27) &&
+    spot_bytes(host+0x1569ec2,"\x8b\x0d\x58\xb4\xf3\x01\x48\x83\xc0\x0f\x48\x83\xe0\xf0\x0f\xb6\x94\x01\xef\x00\x00\x00\x3a\x57\x70\x74\x11\x88\x57\x70",30);
+}
+
+typedef struct { bool can,active,entering,entity; } A5Support;
 static bool a5_pose_state(Addr soldier,unsigned *pose) {
   if (!a5_at_layout_ready) return false;
   Addr character=spot_ptr(soldier+0x80);
@@ -38,18 +50,51 @@ static bool a5_support_state(Addr soldier,A5Support *out) {
   /* The component registers its embedded interface with the soldier.
      A foreign or detached component is not proof of weapon support. */
   Addr binding=spot_ptr(soldier+0x4c0+0x78);
-  if (binding<0x10030) return false;
+  if (binding<0x10058) { InterlockedIncrement(&a5_at_empty);return false; }
+  if (a5_bipod_layout_ready && spot_ptr(binding)==t5_host+0x2cc1ab8) {
+    BYTE active;
+    if (spot_ptr(binding-0x58)!=t5_host+0x2cc19b0 || spot_ptr(binding+0x10)!=soldier ||
+        spot_ptr(t5_host+0x2cc1ab8)!=t5_host+0x1a15880) {
+      InterlockedIncrement(&a5_at_wrong);return false;
+    }
+    if (!spot_read(binding+0x18,&active,1) || active>1) {
+      InterlockedIncrement(&a5_at_flags);return false;
+    }
+    *out=(A5Support){.can=true,.active=active!=0,.entity=true};
+    InterlockedIncrement(&a5_at_entity);
+    return true;
+  }
   Addr component=binding-0x30;
   BYTE support[3];
-  if (spot_ptr(component)!=t5_host+0x2cbcec8 || spot_ptr(component+0x2b0)!=soldier ||
-      !spot_read(component+0x2ac,support,sizeof support) ||
-      support[0]>1 || support[1]>1 || support[2]>1) return false;
-  out->can=support[0]!=0;out->active=support[1]!=0;out->entering=support[2]!=0;
+  if (spot_ptr(component)!=t5_host+0x2cbcec8 || spot_ptr(component+0x2b0)!=soldier) {
+    InterlockedIncrement(&a5_at_wrong);return false;
+  }
+  if (!spot_read(component+0x2ac,support,sizeof support) ||
+      support[0]>1 || support[1]>1 || support[2]>1) {
+    InterlockedIncrement(&a5_at_flags);return false;
+  }
+  *out=(A5Support){.can=support[0]!=0,.active=support[1]!=0,.entering=support[2]!=0};
+  return true;
+}
+
+/* Reproduce the local prone bipod request in the NPC's own MSK command.
+   Never write to the entity's active state, ammo, or a human's input. */
+static bool a5_bipod_input(Addr input,bool press) {
+  if (!a5_bipod_layout_ready || !alpha_ai || !alpha5 || alpha_server || alpha_client) return false;
+  unsigned extension=spot_int(t5_host+0x34a5320);
+  Addr aligned=(input+15)&~(Addr)15;
+  if (!extension || aligned-input+extension+0xef>=0x1000) {
+    InterlockedIncrement(&a5_at_signal_error);return false;
+  }
+  BYTE *button=(BYTE *)(aligned+extension+0xef);
+  if (*button>1) {InterlockedIncrement(&a5_at_signal_error);return false;}
+  *button=press?1:0;
   return true;
 }
 
 static void a5_tank_leave(A5Track *track,Addr input,bool stand,ULONGLONG now) {
   __typeof__(track->attack) *a=&track->attack;
+  a->tank.still_since=0;
   if (a->tank.zoom) { a5_button(input,A5_ZOOM,false); a->tank.zoom=false; }
   if (stand && a->tank.went_prone) {
     unsigned pose;
@@ -77,15 +122,21 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
   bool reload=a5_read_action(input,A5_RELOAD)>0;
   bool close=secondary && second && distance<=(a->mode==AI_SAWN ? 16.0f : 12.0f);
   bool proceed=target && reason!=A5_SMOKE && reason!=A5_RIDER;
+  /* A live enemy can leave the narrow firing cone for a few frames.
+     Keep a stationary bipod planted during reacquisition, but never fire
+     without the normal distance/aim, enemy and visibility checks. */
+  bool keep=!target && reason!=A5_SMOKE && reason!=A5_RIDER && !reload &&
+            a->mode==AI_TANK && hand==first && t->still_since &&
+            distance>16 && distance<=200 && now-t->observed<=500;
   if (cmd->fire || last) {
     a5_button(input,A5_FIRE,false);
     cmd->fire=false;
   }
-  if (!proceed || !first) {
-    if (now-t->observed>750 || reason==A5_SMOKE) a5_tank_leave(track,input,true,now);
+  if ((!proceed && !keep) || !first) {
+    if (now-t->observed>1500 || reason==A5_SMOKE) a5_tank_leave(track,input,true,now);
     return;
   }
-  t->observed=now;
+  if (proceed) t->observed=now;
   unsigned mode=close ? AI_SAWN : AI_TANK;
   bool change=a->mode!=mode;
   if (change) {
@@ -134,6 +185,7 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
      Without a pose readback send at most one toggle for this engagement. */
   if (!measured || pose!=2) {
     a5_tank_leave(track,input,false,now);
+    if (keep) return;
     if (!reload && now>=t->pose_until && (measured || !t->went_prone)) {
       if (a5_button(input,A5_PRONE,true)) InterlockedIncrement(&a5_at_down);
       a->pulse=A5_PRONE;
@@ -148,6 +200,26 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
     InterlockedIncrement(&a5_at_no_support);
     a5_tank_leave(track,input,false,now);
     return;
+  }
+  if (support.entity) {
+    SpotVec here;
+    if (reload || !a5_position(track->soldier,&here) || !isfinite(here.x) ||
+        !isfinite(here.y) || !isfinite(here.z)) {
+      a5_tank_leave(track,input,false,now);return;
+    }
+    if (!t->still_since || distance_xz2(here,t->position)>.0064f || fabsf(here.y-t->position.y)>.08f) {
+      t->position=here;t->still_since=now;t->ready_since=0;
+    }
+    if (now-t->still_since<180 || now<t->support_until) {
+      InterlockedIncrement(&a5_at_unsettled);return;
+    }
+    /* The client normally contributes this intent after stabilising in
+       prone. The local offline simulation has no client per bot. */
+    if (!a5_bipod_input(input,true)) { t->ready_since=0;return; }
+    t->bipod=true;
+    if (!support.active) {
+      t->ready_since=0;InterlockedIncrement(&a5_at_wait);return;
+    }
   }
   if (!support.active || !support.can) {
     a5_tank_leave(track,input,false,now);
@@ -166,7 +238,7 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
   if (reload) { a5_tank_leave(track,input,false,now);return; }
   if (!t->zoom || a5_read_action(input,A5_ZOOM)<0.5f) a5_button(input,A5_ZOOM,true);
   t->zoom=true;
-  if (last || reason || now<t->settle_until || now-t->ready_since<340 || now<t->rifle_at) {
+  if (!proceed || last || reason || now<t->settle_until || now-t->ready_since<340 || now<t->rifle_at) {
     InterlockedIncrement(&a5_at_unsettled);return;
   }
   if (a5_button(input,A5_FIRE,true)) {

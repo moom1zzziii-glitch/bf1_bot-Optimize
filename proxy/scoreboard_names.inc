@@ -4,8 +4,9 @@
 R2_DECL(a5_board_main);
 R2_DECL(a5_board_extra);
 typedef struct {
-  unsigned team,slot;
-  char initial[24],label[24];
+  unsigned team,slot,life;
+  bool showcase;
+  char initial[24],label[24],model[24];
 } A5BoardEntry;
 static A5BoardEntry a5_score_entries[254];
 static SRWLOCK a5_board_lock=SRWLOCK_INIT;
@@ -38,15 +39,19 @@ static void a5_publish_board(const T5Roster *view) {
         (p->body && p->body!=from->body) || !from->old_name[0] ||
         (!from->label[0] && !a5_display_allowed()) ||
         !playing_team(p->team) || p->slot>=255) {
-      to->team=0;
+      to->team=0;to->showcase=false;
       continue;
     }
     const char *visible=from->label[0] ? from->label : from->old_name;
-    if (to->team!=p->team || to->slot!=p->slot || strcmp(to->label,visible))
+    bool new_life=to->team!=p->team || to->slot!=p->slot || to->life!=from->life ||
+                  strcmp(to->label,visible) || strcmp(to->initial,from->old_name);
+    if (new_life || !from->model[0]) to->showcase=false;
+    if (new_life || strcmp(to->model,from->model))
       InterlockedExchange(a5_check_after+i,0);
-    to->team=p->team;to->slot=p->slot;
+    to->team=p->team;to->slot=p->slot;to->life=from->life;
     memcpy(to->initial,from->old_name,sizeof to->initial);
     memcpy(to->label,visible,sizeof to->label);
+    memcpy(to->model,from->model,sizeof to->model);
     if (from->label[0]) ++count;
   }
   ReleaseSRWLockExclusive(&a5_board_lock);
@@ -91,7 +96,7 @@ static bool a5_board_label(Addr player,const char *initial,unsigned size,char *o
       found=item;
     }
   }
-  if (found) memcpy(out,found->label,24);
+  if (found) memcpy(out,found->showcase?found->model:found->label,24);
   ReleaseSRWLockShared(&a5_board_lock);
   if (!found) { InterlockedIncrement(&a5_board_misses);return false; }
   if (direct) InterlockedIncrement(&a5_board_by_id);else InterlockedIncrement(&a5_board_by_label);

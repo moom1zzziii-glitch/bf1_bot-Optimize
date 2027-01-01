@@ -4,6 +4,7 @@
 static void a5_stop_flame(A5Track *track,Addr input,T5Command *cmd,unsigned reason) {
   __typeof__(track->attack) *a=&track->attack;
   if (a->flame.body) {
+    if (reason==STOP_AIM && !a->flame.hot) InterlockedIncrement(&a5_flame_early_aim);
     InterlockedIncrement(a5_flame_end+reason);
     memset(&a->flame,0,sizeof a->flame);
   }
@@ -56,7 +57,7 @@ static void a5_flame_input(A5Track *track,Addr player,Addr input,Addr state,
   }
   SpotVec from,to;
   bool located=a5_position(track->soldier,&from) && a5_position(pair[1],&to);
-  bool aligned=false;
+  bool aligned=false,sweeping=false;
   if (located) {
     float dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z;
     float planar=sqrtf(dx*dx+dz*dz),d=sqrtf(planar*planar+dy*dy);
@@ -72,7 +73,13 @@ static void a5_flame_input(A5Track *track,Addr player,Addr input,Addr state,
       if (front<=0 || (d>3 && front<planar*0.55f)) {
         a5_stop_flame(track,input,cmd,STOP_AIM);return;
       }
-      aligned=front>=planar*(d<3 ? 0.35f : 0.84f) && fabsf(dy-planar*tanf(cmd->pitch))<=2.6f+planar*0.22f;
+      float error=fabsf(dy-planar*tanf(cmd->pitch));
+      aligned=front>=planar*(d<3 ? 0.35f : 0.84f) && error<=2.6f+planar*0.22f;
+      /* A sweep across a live target is different from losing the target.
+         During the 500 ms igniter delay the generic rifle tracking filter
+         can lag a turn by longer than the old 200 ms timeout. */
+      sweeping=!gap && hold->body==pair[1] && hold->player==pair[0] &&
+                error<=3.1f+planar*0.28f && front>=planar*(d<3 ? 0.25f : 0.60f);
     }
   }
   if (hold->body && (hold->body!=pair[1] || hold->player!=pair[0])) {
@@ -80,9 +87,12 @@ static void a5_flame_input(A5Track *track,Addr player,Addr input,Addr state,
     /* Two enemies in the spray cone can be handed off without releasing. */
   }
   if (!gap && aligned) hold->last_lock=now;
-  else if (!hold->body || now-hold->last_lock>200 || (!located && sight_smoke && now<sight_live_until)) {
+  else if (!hold->body || (!located && sight_smoke && now<sight_live_until) ||
+           (now-hold->last_lock>200 && !(sweeping &&
+             (now-hold->started<=850 || now-hold->last_lock<=550)))) {
     a5_stop_flame(track,input,cmd,gap ? STOP_TARGET : STOP_AIM);return;
   }
+  if (sweeping && !aligned && now-hold->last_lock>200) InterlockedIncrement(&a5_flame_rescued);
   if (!hold->body && *reason && *reason!=A5_PAUSE) {
     a5_stop_flame(track,input,cmd,STOP_AIM);return;
   }
@@ -102,6 +112,7 @@ static void a5_flame_input(A5Track *track,Addr player,Addr input,Addr state,
   cmd->fire=a->fired=true;
   LONG ms=(LONG)(now-hold->started);
   if (ms>=500 && !hold->hot) {hold->hot=true;InterlockedIncrement(&a5_flame_hot);}
+  if (ms>=1000 && !hold->sustained) {hold->sustained=true;InterlockedIncrement(&a5_flame_second);}
   LONG high=a5_flame_longest;
   while (ms>high) {
     LONG actual=InterlockedCompareExchange(&a5_flame_longest,ms,high);

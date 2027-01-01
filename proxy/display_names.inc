@@ -6,6 +6,8 @@ static bool a5_names_ready;
 static void (*a5_assign_name)(Addr,const char *,const char *);
 static void (*a5_format_name)(Addr,Addr);
 static void (*a5_info_update)(Addr,Addr,Addr);
+static void (*a5_assign_squad_player)(Addr,Addr);
+static volatile LONG a5_squad_rows,a5_squad_changed,a5_squad_unknown;
 static volatile LONG a5_name_server,a5_name_client,a5_name_hud,a5_name_error;
 static volatile LONG a5_name_tick,a5_name_info,a5_name_seen;
 static volatile LONG a5_check_after[254];
@@ -25,10 +27,20 @@ static bool a5_names_layout(Addr host) {
     spot_bytes(host+0x180e870,"\x40\x53\x57\x48\x83\xec\x48",7);
 }
 
+/* Specific to the five rows emitted by ClientBFUIBestSquadEntity. Other
+   uses of the player reference constructor must keep the combat identity. */
+static bool a5_squad_layout(Addr host) {
+  return spot_bytes(host+0x1872a10,"\x81\x7a\x08\x0c\x0f\x4b\x86\x75\x12\x81\x7a\x0c\x7e\xc9\x92\x3a\x75\x09\x48\x83\xc1\xd0\xe9\x25\x88\x00\x00\xc3",28) &&
+    spot_bytes(host+0x187b545,"\x8b\xd7\x49\x8b\xcc\xe8\x61\x42\x30\xff",10) &&
+    spot_bytes(host+0x187b59e,"\x48\x8b\x07\x48\x8b\xcf\xff\x50\x28\x8b\xc0\x48\x89\x43\x10\x48\x8b\xd7\x48\x8b\xcb\xe8\xe8\x6f\x12\x00",26) &&
+    spot_bytes(host+0x19a25a0,"\x40\x57\x48\x83\xec\x30\x48\xc7\x44\x24\x20\xfe\xff\xff\xff\x48\x89\x5c\x24\x48",20);
+}
 static void a5_names_report(void) {
   if (!a5_names_ready) return;
   plog("display roles: server=%ld client=%ld hud=%ld tick=%ld info=%ld matched=%ld failed=%ld",
        a5_name_server,a5_name_client,a5_name_hud,a5_name_tick,a5_name_info,a5_name_seen,a5_name_error);
+  if (a5_squad_rows) plog("best squad roles: rows=%ld model_switches=%ld unmapped=%ld",
+                          a5_squad_rows,a5_squad_changed,a5_squad_unknown);
 }
 
 /* Use the same allocator-aware string assignment as local player creation.
@@ -75,6 +87,7 @@ static void a5_client_display(Addr player,Addr info) {
   entry=a5_score_entries[bot];
   ReleaseSRWLockShared(&a5_board_lock);
   if (entry.team!=team || !entry.label[0]) return;
+  if (entry.showcase) memcpy(entry.label,entry.model,sizeof entry.label);
   if (spot_ptr(player)!=t5_host+0x2aff928 || spot_ptr(info)!=t5_host+0x2d0e688 ||
       info!=player+spot_int(t5_host+0x34a87b0)) {
     InterlockedIncrement(&a5_name_error);return;
@@ -121,17 +134,47 @@ static void a5_present_player(Addr entity,Addr player,Addr local) {
   a5_info_update(entity,player,local);
 }
 
+static void a5_squad_member(Addr reference,Addr player) {
+  BYTE flags;
+  if (a5_display_allowed() && player && spot_ptr(player)==t5_host+0x2aff928 &&
+      spot_read(player+0x1dd1,&flags,1) && !(flags&4)) {
+    unsigned bot=t5_bot_index(spot_ptr(player+0x38));
+    unsigned team=spot_int(player+0x1c34),slot=spot_int(player+0x1d08);
+    unsigned offset=spot_int(t5_host+0x34a87b0);
+    if (bot<ARRAYSIZE(a5_score_entries) && playing_team(team) && offset &&
+        spot_ptr(player+offset)==t5_host+0x2d0e688) {
+      InterlockedIncrement(&a5_squad_rows);
+      AcquireSRWLockExclusive(&a5_board_lock);
+      A5BoardEntry *entry=a5_score_entries+bot;
+      bool match=entry->team==team && entry->slot==slot && entry->model[0];
+      if (match) {
+        if (!entry->showcase && strcmp(entry->model,entry->label))
+          InterlockedIncrement(&a5_squad_changed);
+        entry->showcase=true;
+        InterlockedExchange(a5_check_after+bot,0);
+      } else InterlockedIncrement(&a5_squad_unknown);
+      ReleaseSRWLockExclusive(&a5_board_lock);
+      if (match) a5_client_display(player,player+offset);
+    }
+  }
+  a5_assign_squad_player(reference,player);
+}
+
 static bool a5_start_names(Addr mod,Addr host) {
   if (!a5_board_ready || !alpha_ai || !alpha5 || alpha_client || alpha_server ||
       !t5_role_count || !a5_names_layout(host)) return false;
   GameplayHook hooks[]={
     {0x16e79f2,7,1,"\x48\x8d\x9f\x90\x00\x00\x00",R2_VENEER(a5_name_update),(Addr)a5_name_tick_cb,{0x16e79f9},{0}},
-    {0x180e065,5,1,"\xe8\x06\x08\x00\x00",R2_VENEER(p1_call),(Addr)a5_present_player,{0x180e06a},{0}}
+    {0x180e065,5,1,"\xe8\x06\x08\x00\x00",R2_VENEER(p1_call),(Addr)a5_present_player,{0x180e06a},{0}},
+    {0x187b5b3,5,1,"\xe8\xe8\x6f\x12\x00",R2_VENEER(p1_call),(Addr)a5_squad_member,{0x187b5b8},{0}}
   };
   a5_assign_name=(void (*)(Addr,const char *,const char *))(host+0x2e9fb0);
   a5_format_name=(void (*)(Addr,Addr))(host+0x17bbe30);
   a5_info_update=(void (*)(Addr,Addr,Addr))(host+0x180e870);
-  a5_names_ready=gameplay_install(host,1,hooks,ARRAYSIZE(hooks),"display roles");
+  bool squad=a5_squad_layout(host);
+  a5_assign_squad_player=(void (*)(Addr,Addr))(host+0x19a25a0);
+  a5_names_ready=gameplay_install(host,1,hooks,squad?ARRAYSIZE(hooks):ARRAYSIZE(hooks)-1,"display roles");
+  plog("best squad roles: installed=%u",squad && a5_names_ready);
   repair_mod=mod;
   return a5_names_ready;
 }

@@ -34,23 +34,28 @@ typedef struct {
     struct {
       Addr player,body;
       ULONGLONG started,last_frame,last_lock;
-      bool hot;
+      bool hot,sustained;
     } flame;
     struct {
       ULONGLONG pose_until,support_until,settle_until,ready_since,observed,rifle_at,shotgun_at;
+      ULONGLONG still_since;
+      SpotVec position;
       unsigned rounds;
-      bool went_prone,zoom;
+      bool went_prone,zoom,bipod;
     } tank;
   } attack;
 } A5Track;
 static A5Track a5_tracks[254];
 static volatile LONG a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed;
 static volatile LONG a5_flame_hot,a5_flame_longest,a5_flame_continued;
+static volatile LONG a5_flame_second,a5_flame_early_aim,a5_flame_rescued;
 enum { STOP_AIM,STOP_RANGE,STOP_TARGET,STOP_SMOKE,STOP_WEAPON,STOP_GAP,STOP_COUNT };
 static volatile LONG a5_flame_end[STOP_COUNT];
 static volatile LONG a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose;
 static volatile LONG a5_at_pose_ok,a5_at_no_support,a5_at_unsettled;
+static volatile LONG a5_at_entity,a5_at_requests,a5_at_empty,a5_at_wrong,a5_at_flags,a5_at_signal_error;
 static bool a5_at_layout_ready;
+static bool a5_bipod_layout_ready;
 
 static void a5_reset_stats(void) {
   InterlockedExchange(&a5_pressed,0);
@@ -67,6 +72,9 @@ static void a5_reset_stats(void) {
   InterlockedExchange(&a5_flame_hot,0);
   InterlockedExchange(&a5_flame_longest,0);
   InterlockedExchange(&a5_flame_continued,0);
+  InterlockedExchange(&a5_flame_second,0);
+  InterlockedExchange(&a5_flame_early_aim,0);
+  InterlockedExchange(&a5_flame_rescued,0);
   for (unsigned i=0;i<STOP_COUNT;i++) InterlockedExchange(a5_flame_end+i,0);
   InterlockedExchange(&a5_at_down,0);
   InterlockedExchange(&a5_at_ready,0);
@@ -77,16 +85,24 @@ static void a5_reset_stats(void) {
   InterlockedExchange(&a5_at_pose_ok,0);
   InterlockedExchange(&a5_at_no_support,0);
   InterlockedExchange(&a5_at_unsettled,0);
+  InterlockedExchange(&a5_at_entity,0);
+  InterlockedExchange(&a5_at_requests,0);
+  InterlockedExchange(&a5_at_empty,0);
+  InterlockedExchange(&a5_at_wrong,0);
+  InterlockedExchange(&a5_at_flags,0);
+  InterlockedExchange(&a5_at_signal_error,0);
   for (unsigned i=1;i<A5_REASONS;i++) InterlockedExchange(a5_stopped+i,0);
 }
 
 static void a5_report_sight(void) {
-  plog("alpha5 flame holds=%ld reached_500ms=%ld max_ms=%ld continued=%ld stop_aim=%ld range=%ld target=%ld smoke=%ld weapon=%ld gap=%ld",
+  plog("alpha5 flame holds=%ld reached_500ms=%ld max_ms=%ld continued=%ld stop_aim=%ld range=%ld target=%ld smoke=%ld weapon=%ld gap=%ld reached_1s=%ld early_aim=%ld tracking_frames=%ld",
        a5_flame,a5_flame_hot,a5_flame_longest,a5_flame_continued,a5_flame_end[STOP_AIM],
        a5_flame_end[STOP_RANGE],a5_flame_end[STOP_TARGET],a5_flame_end[STOP_SMOKE],
-       a5_flame_end[STOP_WEAPON],a5_flame_end[STOP_GAP]);
+       a5_flame_end[STOP_WEAPON],a5_flame_end[STOP_GAP],a5_flame_second,a5_flame_early_aim,a5_flame_rescued);
   plog("alpha5 tank hunter prone=%ld supported=%ld rifle_input=%ld sawn_input=%ld waiting=%ld missing_pose=%ld prone_frames=%ld no_bipod=%ld unsettled=%ld",
        a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose,a5_at_pose_ok,a5_at_no_support,a5_at_unsettled);
+  plog("alpha5 bipod entity_frames=%ld requests=%ld empty=%ld wrong_owner_or_type=%ld invalid_flags=%ld input_errors=%ld",
+       a5_at_entity,a5_at_requests,a5_at_empty,a5_at_wrong,a5_at_flags,a5_at_signal_error);
   plog("alpha5 ai_input flame=%ld club=%ld sidearm=%ld rifle=%ld mounted_melee=%ld switch=%ld failed=%ld",
        a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed);
   AcquireSRWLockShared(&sight_lock);
@@ -287,15 +303,24 @@ static unsigned a5_target(A5Track *track,Addr state,unsigned bot,T5Command *cmd,
 static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   int i=t5_owned(player);
   if (i<0 || !t5_active() || input!=repair_mod+A5_INPUTS+(Addr)i*0x1000) return;
+  A5Track *track=a5_tracks+i;
+  bool deployed=track->attack.tank.bipod;
+  track->attack.tank.bipod=false;
   Addr soldier=spot_ptr(player+0x1d18);
-  if (!soldier) return;
+  if (!soldier) { if (deployed) a5_bipod_input(input,false);return; }
   Addr vehicle=spot_ptr(player+0x1d38);
   Addr horse=vehicle && vehicle!=soldier ? vehicle : 0;
-  if (horse && (spot_int(player+0x1d30)!=0 || t5_model(horse)!=CLAIM_HORSE)) return;
+  if (horse && (spot_int(player+0x1d30)!=0 || t5_model(horse)!=CLAIM_HORSE)) {
+    if (deployed) a5_bipod_input(input,false);
+    return;
+  }
   Addr states=spot_ptr(repair_mod+A5_RVA(0xddf460,0x5b01798));
   Addr state=states+(Addr)i*0x710;
   BYTE firing;
-  if (!states || !spot_read(state+0x70a,&firing,1)) return;
+  if (!states || !spot_read(state+0x70a,&firing,1)) {
+    if (deployed) a5_bipod_input(input,false);
+    return;
+  }
   float *angles=(float *)(input+0x4f0);
   bool view=(spot_int(input+0x4d0)&1) && isfinite(angles[0]) && isfinite(angles[1]);
   float pressed=a5_read_action(input,A5_FIRE);
@@ -304,9 +329,11 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
     /* The same input also operates tools. A held primary or secondary
        can still have a queued shot after the intent byte was cleared. */
     Addr held=a5_held(soldier);
-    if (!held || (held!=a5_weapon(soldier,0) && held!=a5_weapon(soldier,1))) return;
+    if (!held || (held!=a5_weapon(soldier,0) && held!=a5_weapon(soldier,1))) {
+      if (deployed) a5_bipod_input(input,false);
+      return;
+    }
   }
-  A5Track *track=a5_tracks+i;
   LONG revision=__atomic_load_n(&t5_revision,__ATOMIC_RELAXED);
   if (track->soldier!=soldier || track->world!=t5_epoch || track->revision!=revision || track->attack.horse!=horse)
     *track=(A5Track){.soldier=soldier,.world=t5_epoch,.revision=revision};
@@ -317,6 +344,12 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   unsigned reason=a5_target(track,state,(unsigned)i,&command,view,now);
   if (horse || __atomic_load_n(&t5_special_life[i],__ATOMIC_ACQUIRE)==soldier || track->attack.mode)
     a5_special_input(track,player,(unsigned)i,input,state,view,&reason,now,&command);
+  if (track->attack.tank.bipod && !deployed) InterlockedIncrement(&a5_at_requests);
+  if (deployed && !track->attack.tank.bipod) {
+    a5_bipod_input(input,false);
+    track->attack.tank.ready_since=0;track->attack.tank.still_since=0;
+    track->attack.tank.support_until=now+500;
+  }
   fire=command.fire;
   if (fire) {
     InterlockedIncrement(&a5_pressed);

@@ -240,7 +240,8 @@ static bool a5_host_start(Addr mod,Addr host,const WCHAR *file) {
   a5_write_button=(void (*)(Addr,unsigned,BYTE))(host+0xcdbe30);
   a5_write_yaw=(void (*)(Addr,float))(host+0x14276f0);
   a5_at_layout_ready=a5_support_layout(host);
-  plog("alpha5 tank hunter pose_layout=%u",a5_at_layout_ready);
+  a5_bipod_layout_ready=a5_bipod_layout(host);
+  plog("alpha5 tank hunter pose_layout=%u bipod_layout=%u",a5_at_layout_ready,a5_bipod_layout_ready);
   bool aim=spot_bytes(mod+A5_RVA(0x1de15f,0x1e1b4f),"\x88\x8c\x1f\x0a\x07\x00\x00",7) &&
     spot_bytes(mod+A5_RVA(0x1de34b,0x1e1d3b),"\x48\x05\x80\xc0\xcd\x00",6) &&
     spot_bytes(mod+A5_RVA(0x1de35f,0x1e1d4f),"\x40\x84\xf6\x74\x05\x0f\x28\xd6\xeb\x04\x41\x0f\x28\xd7\xba\x30\x85\xaf\x3c\x48\x8b\xcb\xff\xd0",24) &&

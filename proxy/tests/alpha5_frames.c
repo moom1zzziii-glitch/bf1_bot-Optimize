@@ -994,7 +994,9 @@ int main(int argc,char **argv) {
     BYTE *host=map_engine(argv[2]);
     assert(a5_board_layout((Addr)host));
     assert(a5_names_layout((Addr)host));
+    assert(a5_squad_layout((Addr)host));
     assert(a5_support_layout((Addr)host));
+    assert(a5_bipod_layout((Addr)host));
     assert(UnmapViewOfFile(host));
     puts("PASS offline file readback: scoreboard, player and HUD names, tank hunter pose/support");
     return 0;

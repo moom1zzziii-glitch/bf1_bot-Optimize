@@ -259,6 +259,7 @@ def resolve_compatibility(game_dir):
 # These hashes authorize *backup* of existing entries during installation only.
 # Only the exact TEST5 upstream and the package's own proxy may be installed.
 ALPHA_SOLO_BACKUPS = {
+    "452c6656173b930756ccbbf65161efcebf68456f6614b841eac2262d112e29d7": "dinput8.dll.alpha-v083-test06.bak",
     "6ecdb5b2cf8476420a2a70967359debfc6ea671315b99d8fa1e649d36b4f2532": "dinput8.dll.alpha-v083-test05.bak",
     "91eae82323ce88513cf98b55f41d98ed2173bd05b9d76fb18303f9390e242ece": "dinput8.dll.alpha-v083.bak",
     "b092b88f00d644cb561aa3fe9214dacc59b49a6b360d556bb2259ec5bee932eb": "dinput8.dll.alpha-v082.bak",

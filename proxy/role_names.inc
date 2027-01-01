@@ -4,9 +4,9 @@ typedef struct { char kit[84],name[24]; } T5RoleLabel;
 static T5RoleLabel t5_roles[512];
 static unsigned t5_role_count;
 static struct {
-  Addr player,body,kit;
-  unsigned team;
-  char old_name[24],label[24];
+  Addr player,body,kit,role;
+  unsigned team,life;
+  char old_name[24],label[24],model[24];
 } t5_labels[254];
 
 #include "scoreboard_names.inc"
@@ -68,22 +68,31 @@ static void t5_role_names(const T5Roster *view) {
   unsigned changed=0;
   for (unsigned bot=0;bot<view->n && bot<ARRAYSIZE(t5_labels);bot++) {
     const T5BotView *b=&view->bots[bot];
-    if (!b->body || !playing_team(b->team) || t5_owned(b->player)!=(int)bot ||
+    if (!playing_team(b->team) || t5_owned(b->player)!=(int)bot ||
         spot_ptr(b->player+0x1d18)!=b->body || spot_int(b->player+0x1c34)!=b->team) continue;
+    __typeof__(t5_labels[0]) *slot=t5_labels+bot;
+    /* Seed a known ordinary kit during the initial deployment screen.
+       A temporary absence between lives must not erase an existing identity. */
+    if (!b->body && (!a5_display_allowed() ||
+        (slot->player==b->player && slot->team==b->team && slot->label[0]))) continue;
     /* The permission callback restores an ordinary role even when an
        elite actually spawned. Prefer that life over the restored row. */
-    Addr kit=spot_ptr(b->player+0x11a8);
+    Addr role=spot_ptr(b->player+0x11a8),kit=role;
     AcquireSRWLockShared(&elite_lock);
     T5Elite *seat=t5_for_bot(b->player,bot,b->team-1);
-    if (seat && seat->spawned && seat->body==b->body) kit=seat->kit;
+    if (seat && seat->spawned && b->body && seat->body==b->body) kit=seat->kit;
     ReleaseSRWLockShared(&elite_lock);
-    __typeof__(t5_labels[0]) *slot=t5_labels+bot;
-    bool different=slot->player!=b->player || slot->body!=b->body || slot->kit!=kit || slot->team!=b->team;
+    bool different=slot->player!=b->player || slot->body!=b->body || slot->kit!=kit ||
+                   slot->role!=role || slot->team!=b->team;
     if (different) {
       const char *label=t5_role_label(kit);
-      if (slot->player!=b->player) memset(slot,0,sizeof *slot);
+      const char *model=kit==role ? label : t5_role_label(role);
+      if (slot->player!=b->player || slot->team!=b->team) memset(slot,0,sizeof *slot);
+      if (slot->body!=b->body || slot->kit!=kit) ++slot->life;
       slot->player=b->player;slot->body=b->body;slot->kit=kit;slot->team=b->team;
+      slot->role=role;
       strcpy(slot->label,label ? label : "");
+      strcpy(slot->model,model ? model : "");
     }
     BotIdentity current;
     Addr address=b->player+0x38;
