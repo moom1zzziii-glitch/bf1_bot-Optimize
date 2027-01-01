@@ -105,6 +105,18 @@ class ConfigSourceTests(unittest.TestCase):
                 self.assertEqual({f.name: f.read_bytes() for f in saved.iterdir()}, detached)
                 self.assertFalse((saved / host).samefile(self.game / host))
 
+    def test_alpha_repair_archives_without_renaming_a_directory(self):
+        host = "bf1_no_drm.exe"
+        folder = engine._alpha_path(self.game, create=True)
+        for name in (host, engine.LSX_FILE, engine.NAV_FILE):
+            (self.game / name).write_bytes(b"source")
+        (folder / host).write_bytes(b"detached")
+        with patch.object(Path, "rename", side_effect=PermissionError("directory in use")):
+            engine._link_alpha_files(self.game, folder, host)
+        saved, = self.game.glob(f"bf1bot_before_alpha_*/{folder.name}/{host}")
+        self.assertEqual(saved.read_bytes(), b"detached")
+        self.assertTrue((folder / host).samefile(self.game / host))
+
     def test_alpha_link_repair_rolls_back_partway_through_switch(self):
         host = "bf1_no_drm.exe"
         folder = engine._alpha_path(self.game, server=True, create=True)
@@ -127,6 +139,28 @@ class ConfigSourceTests(unittest.TestCase):
             self.assertEqual((folder / name).read_bytes(), b"detached")
             self.assertEqual((self.game / name).read_bytes(), b"source")
         self.assertFalse(any(self.game.glob(".bf1bot-links-*")))
+        self.assertFalse(any(self.game.glob("bf1bot_before_alpha_*")))
+
+    def test_alpha_repair_keeps_originals_when_restore_is_blocked(self):
+        host = "bf1_no_drm.exe"
+        folder = engine._alpha_path(self.game, create=True)
+        for name in (host, engine.LSX_FILE, engine.NAV_FILE):
+            (self.game / name).write_bytes(b"source")
+        (folder / host).write_bytes(b"detached")
+        replace = engine.os.replace
+
+        def locked(src, dst):
+            if dst == folder / host:
+                raise PermissionError("locked")
+            replace(src, dst)
+
+        with (patch.object(engine.os, "replace", side_effect=locked),
+              patch.object(Path, "rename", side_effect=PermissionError("directory in use")),
+              self.assertRaisesRegex(engine.ConfigError, "未能还原") as error):
+            engine._link_alpha_files(self.game, folder, host)
+        saved, = self.game.glob("bf1bot_before_alpha_*")
+        self.assertIn(str(saved), str(error.exception))
+        self.assertEqual((saved / folder.name / host).read_bytes(), b"detached")
 
     def test_alpha_repair_refuses_unmanaged_folder_or_unsafe_target(self):
         host = "bf1_no_drm.exe"

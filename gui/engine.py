@@ -746,12 +746,13 @@ def _link_alpha_files(game, folder, host):
                 raise ConfigError(f"无法为 {folder.name} 创建 {target.name} 的硬链接。"
                                   f"请检查磁盘是否支持硬链接及目录写入权限。{exc}") from exc
             links[target] = staged
-        with _replace_managed_files(root, links, pending, work, "修复共享文件") as saved:
+        # Windows can deny renaming a directory containing an open executable.
+        # Put detached files in their final backup location from the start.
+        archive = root / ("bf1bot_before_alpha_" + uuid.uuid4().hex) if any(pending.values()) else None
+        with _replace_managed_files(root, links, pending, work, "修复共享文件", archive=archive):
             for target in links:
                 if not _safe_entry(target) or not target.samefile(shared / target.name):
                     raise ConfigError(f"{folder.name} 中的 {target.name} 关联校验失败。")
-            if any(pending.values()):
-                saved.rename(root / ("bf1bot_before_alpha_" + uuid.uuid4().hex))
 
 
 def _prepare_alpha(game, folder, compat, status):
@@ -2934,10 +2935,10 @@ def _managed_relative(game, path):
 
 
 @contextmanager
-def _replace_managed_files(game_dir, prepared, before, work, action):
+def _replace_managed_files(game_dir, prepared, before, work, action, *, archive=None):
     # Backups use the same relative layout for local and external Alpha modes.
     restored = []
-    saved = work / "original"
+    saved = work / "original" if archive is None else archive
     saved.mkdir()
     try:
         for target, staged in prepared.items():
@@ -2976,9 +2977,15 @@ def _replace_managed_files(game_dir, prepared, before, work, action):
             except OSError:
                 failures.append(str(target))
         if failures:
-            recovery = game_dir / ("bf1bot_import_recovery_" + uuid.uuid4().hex)
-            saved.rename(recovery)
+            recovery = saved
+            if archive is None:
+                recovery = game_dir / ("bf1bot_import_recovery_" + uuid.uuid4().hex)
+                saved.rename(recovery)
             raise ConfigError(f"{action}中断。以下文件未能还原：{', '.join(failures)}。原文件保存在 {recovery}。") from exc
+        if archive is not None:
+            for folder in saved.iterdir():
+                folder.rmdir()
+            saved.rmdir()
         if isinstance(exc, PermissionError):
             if getattr(exc, "winerror", None) in (32, 33):
                 raise ConfigError(f"{Path(exc.filename).name} 被占用，已还原原文件。请退出游戏和独立服务器后重试。") from exc
