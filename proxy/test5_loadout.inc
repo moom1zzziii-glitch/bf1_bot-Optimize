@@ -14,6 +14,11 @@ static T5Elite t5_elites[2][8];
 /* Mark a life only after both the visual and live primary were verified.
    Read by the simulation input path. The common infantry path takes no lock. */
 static Addr t5_special_life[255];
+static const char *t5_elite_secondary(unsigned kind) {
+  if (kind==ELITE_KIND_RAIDER) return elite_ai_paths[ELITE_KIND_RAIDER];
+  if (kind==ELITE_KIND_ANTITANK) return "Gameplay/Weapons/VehicleKits/SawedOffShotgun/U_SawnOffShotgun_FK";
+  return NULL;
+}
 /* Alpha loadout callbacks and the roster share elite_lock. Collect their
    diagnostics until the next observation instead of opening a file at each
    step of one build. The bounded batch retains original event timestamps. */
@@ -292,7 +297,7 @@ static void t5_filter(Addr player, unsigned cls, unsigned slot, T5Pool *pool) {
       const char *wanted=NULL;
       if (slot==0 && (kind==ELITE_KIND_SENTRY || kind==ELITE_KIND_SENTRY_SMG))
         wanted=elite_primary_paths[kind];
-      if (slot==1 && kind==ELITE_KIND_RAIDER) wanted=elite_ai_paths[ELITE_KIND_RAIDER];
+      if (slot==1) wanted=t5_elite_secondary(kind);
       if (wanted && !weapon_is_banned(wanted)) {
         Addr match=t5_option(pool->entries,pool->count,wanted);
         if (match) {
@@ -378,10 +383,10 @@ static BYTE t5_confirm(Addr player, unsigned bot, Addr rows, Addr end) {
           (!_stricmp(primary,elite_primary_paths[kind]) || !_stricmp(primary,elite_ai_paths[kind])) &&
           !weapon_is_banned(primary)) {
         seat->primary=asset;
-        seat->sidearm=kind==ELITE_KIND_RAIDER && end-rows>=2*0x60 &&
-          !weapon_is_banned(elite_ai_paths[kind]) &&
+        const char *secondary=t5_elite_secondary(kind);
+        seat->sidearm=secondary && end-rows>=2*0x60 && !weapon_is_banned(secondary) &&
           elite_read_name(spot_ptr(rows+0x60+8),primary,sizeof primary) &&
-          !_stricmp(primary,elite_ai_paths[kind]);
+          !_stricmp(primary,secondary);
         plog("test5 elite bot=%u kit=%s stage=primary_verified",bot,elite_names[kind]);
       } else {
         t5_release(seat,GetTickCount64(),"loadout_rejected");

@@ -520,7 +520,8 @@ static void t5_observe_elites(ULONGLONG now,const T5Roster *view) {
       bool visual=false,bound=false;
       if (body && seat->primary && t5_live_elite(seat,&visual,&bound)) {
         seat->spawned=true;
-        if (seat->kind==ELITE_KIND_RAIDER || seat->kind==ELITE_KIND_FLAMETHROWER)
+        if (seat->kind==ELITE_KIND_RAIDER || seat->kind==ELITE_KIND_FLAMETHROWER ||
+            seat->kind==ELITE_KIND_ANTITANK)
           __atomic_store_n(&t5_special_life[seat->bot],body,__ATOMIC_RELEASE);
         ++t5_total[side];
         plog("test5 elite team=%u bot=%u kit=%s stage=spawned",side+1,seat->bot,elite_names[seat->kind]);
@@ -720,6 +721,7 @@ static void t5_update_world(Addr manager,Addr slots,unsigned count,ULONGLONG now
     if (sim.count) sim_reset();
     t5_world=world;
     memset(t5_labels,0,sizeof t5_labels);
+    a5_clear_board();
     if (alpha_ai) t5_reset_cavalry();
     if (alpha_server) t5_server_reset();
     else t5_clear_controls();
@@ -787,6 +789,7 @@ static __attribute__((noinline)) void t5_poll_roster(Addr manager,Addr slots,uns
   t5_human=0;
   t5_operations=false;
   if (!t5_scan(slots,count,0,&match,&view) || manager!=spot_ptr(spot_ptr(t5_host+0x39c62e0)+0x68)) {
+    a5_clear_board();
     if (alpha_server) t5_server_reset();
     else t5_clear_controls();
     if (sim.count) sim_reset();

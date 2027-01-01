@@ -903,6 +903,20 @@ begin a5_host_deploy
     jmp [rip+r2_a5_host_deploy_slots+8]
 slots a5_host_deploy,2
 
+/* Offline row creation uses three string arguments. Supply the client
+   player of this row as a fourth argument in each of the two views. */
+begin a5_board_main
+    mov r9,r14
+    call [rip+r2_a5_board_main_slots]
+    jmp [rip+r2_a5_board_main_slots+8]
+slots a5_board_main,2
+
+begin a5_board_extra
+    mov r9,rdi
+    call [rip+r2_a5_board_extra_slots]
+    jmp [rip+r2_a5_board_extra_slots+8]
+slots a5_board_extra,2
+
 /* Both native frames already reserve shadow space and save the argument
    registers below. The original return address is at RSP + 0x78. */
 begin a5_host_name

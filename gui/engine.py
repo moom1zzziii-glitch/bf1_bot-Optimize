@@ -343,7 +343,7 @@ TEST5_PRIORITY = {
     "DriverDelay": integer(None, 0, 5000, "玩家换到空座后，同车乘客接替驾驶的等待毫秒数。") | dict(initial=1500),
     "TeamPriority": boolean(None, "v0.5 单人和本机独立服按 F10 换边，已部署时会重新部署。开服者也可从真人名单请求。旧版仅限未部署时换边。") | dict(initial=True),
     "SeatPriority": boolean(None, "同队人机优先让座。单人和本机独立服用 F1–F8，开服者也可从名单请求。") | dict(initial=True),
-    "RandomBotNames": boolean(None, "新建人机使用随机呼号，可读取 bf1bot_names.txt。") | dict(initial=True),
+    "RandomBotNames": boolean(None, "设置人机初始呼号。使用角色名方案时，计分板会在 AI 出生后优先显示对应的角色名。") | dict(initial=True),
 }
 CLASS_WEIGHTS = tuple(key for key in RULE_PARAMETERS if key.startswith("class_weight_"))
 TEST5_INFANTRY = {

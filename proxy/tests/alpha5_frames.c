@@ -989,6 +989,15 @@ static void mapped_host(const char *sample,const char *exe,const char *mode) {
 }
 
 int main(int argc,char **argv) {
+  if (argc==3 && !strcmp(argv[1],"--check-ui-layout")) {
+    /* Map the file as data; do not start the client or run any game code. */
+    BYTE *host=map_engine(argv[2]);
+    assert(a5_board_layout((Addr)host));
+    assert(a5_support_layout((Addr)host));
+    assert(UnmapViewOfFile(host));
+    puts("PASS offline file readback: both scoreboard string paths and tank hunter pose/support");
+    return 0;
+  }
   if (argc>1 && !strcmp(argv[1],"--alpha51")) {
     alpha51=true;
     ++argv;

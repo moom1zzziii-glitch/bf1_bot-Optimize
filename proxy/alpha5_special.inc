@@ -1,7 +1,7 @@
 /* Offline Alpha simulation only. Reuse the bot's own target and aim.
    Never scan the player list for a target, grant ammo or deal damage.
    Input IDs come from VeniceSoldierInputMapping and HorseInputMapping. */
-enum { AI_IDLE, AI_FLAME, AI_CLUB, AI_PISTOL, AI_RIFLE, AI_BLADE };
+enum { AI_IDLE, AI_FLAME, AI_CLUB, AI_PISTOL, AI_RIFLE, AI_BLADE, AI_TANK, AI_SAWN };
 
 static bool a5_button(Addr input,unsigned id,bool pressed) {
   if (id==A5_FIRE) a5_write_axis(input,id,pressed ? 1.0f : 0.0f);
@@ -25,7 +25,7 @@ static bool a5_attack_distance(A5Track *track,Addr player,Addr state,const T5Com
   float dx=point.x-origin.x,dz=point.z-origin.z,dy=point.y-origin.y;
   float ground=sqrtf(dx*dx+dz*dz);
   *distance=sqrtf(ground*ground+dy*dy);
-  if (!isfinite(*distance) || ground<0.05f || *distance>90.0f) return false;
+  if (!isfinite(*distance) || ground<0.05f || *distance>(track->attack.horse ? 90.0f : 200.0f)) return false;
   /* Only issue a new input when the NPC is already facing its target.
      A saber can reach to either side of the horse. Do not steer the mount. */
   float forward=dz*cosf(cmd->yaw)-dx*sinf(cmd->yaw);
@@ -46,18 +46,32 @@ static unsigned a5_special_kind(Addr player,Addr body,unsigned bot,bool *seconda
   return kind;
 }
 
+#include "alpha5_flame.inc"
+#include "alpha5_tank_hunter.inc"
+
 static void a5_special_input(A5Track *track,Addr player,unsigned bot,Addr input,Addr state,
-                             bool view,unsigned reason,ULONGLONG now,T5Command *cmd) {
+                             bool view,unsigned *why,ULONGLONG now,T5Command *cmd) {
   __typeof__(track->attack) *a=&track->attack;
   if (a->pulse) {
     a5_button(input,a->pulse,false);
     a->pulse=0;
   }
-  bool held_last=a->fired;
-  a->fired=false;
+  unsigned reason=*why;
   bool secondary=false;
   unsigned kind=a->horse ? ELITE_KIND_COUNT : a5_special_kind(player,track->soldier,bot,&secondary);
-  if (!a->horse && kind!=ELITE_KIND_FLAMETHROWER && kind!=ELITE_KIND_RAIDER) {
+  if (kind==ELITE_KIND_FLAMETHROWER) {
+    a5_flame_input(track,player,input,state,view,why,now,cmd);
+    return;
+  }
+  if (kind==ELITE_KIND_ANTITANK) {
+    a5_tank_input(track,player,input,state,view,reason,now,cmd,secondary);
+    return;
+  }
+  if (a->flame.body) a5_stop_flame(track,input,cmd,STOP_WEAPON);
+  if (a->mode==AI_TANK || a->mode==AI_SAWN) a5_tank_leave(track,input,false,now);
+  bool held_last=a->fired;
+  a->fired=false;
+  if (!a->horse && kind!=ELITE_KIND_RAIDER) {
     a->mode=AI_IDLE;
     return;
   }
@@ -76,14 +90,12 @@ static void a5_special_input(A5Track *track,Addr player,unsigned bot,Addr input,
   if (a->horse) {
     if (d<=(previous==AI_BLADE ? 4.3f : 3.8f)) mode=AI_BLADE;
     else mode=AI_RIFLE;
-  } else if (kind==ELITE_KIND_FLAMETHROWER) {
-    if (d<=ELITE_FLAMER_MAX_RANGE_M) mode=AI_FLAME;
   } else if (d<=(previous==AI_CLUB ? 2.6f : 2.1f)) mode=AI_CLUB;
   else if (secondary && d<=50) mode=AI_PISTOL;
   bool switched=previous!=mode;
   a->mode=mode;
   if (!mode) {
-    if (cmd->fire && (kind==ELITE_KIND_FLAMETHROWER || a5_held(track->soldier)==a5_weapon(track->soldier,0))) {
+    if (cmd->fire && a5_held(track->soldier)==a5_weapon(track->soldier,0)) {
       a5_button(input,A5_FIRE,false);
       cmd->fire=false;
     }
@@ -125,18 +137,14 @@ static void a5_special_input(A5Track *track,Addr player,unsigned bot,Addr input,
     }
     return;
   }
-  if (mode!=AI_FLAME && (now<a->next_hit || held_last)) {
+  if (now<a->next_hit || held_last) {
     if (cmd->fire || held_last) a5_button(input,A5_FIRE,false);
     cmd->fire=false;
     return;
   }
   cmd->fire=a->fired=a5_button(input,A5_FIRE,true);
   if (!cmd->fire) return;
-  if (mode==AI_FLAME) {
-    if (!held_last) InterlockedIncrement(&a5_flame);
-  } else {
-    unsigned gap=mode==AI_RIFLE ? 900 : mode==AI_CLUB ? 610 : 330;
-    a->next_hit=now+gap;
-    InterlockedIncrement(mode==AI_RIFLE ? &a5_rifle : mode==AI_CLUB ? &a5_club : &a5_sidearm);
-  }
+  unsigned gap=mode==AI_RIFLE ? 900 : mode==AI_CLUB ? 610 : 330;
+  a->next_hit=now+gap;
+  InterlockedIncrement(mode==AI_RIFLE ? &a5_rifle : mode==AI_CLUB ? &a5_club : &a5_sidearm);
 }

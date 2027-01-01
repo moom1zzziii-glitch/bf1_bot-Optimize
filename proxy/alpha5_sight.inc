@@ -10,7 +10,9 @@ static void (*a5_write_yaw)(Addr,float);
 /* Stock Soldier and Horse input maps share the trigger and item-select
    commands. Both mounted melee weapon assets use the horse melee command. */
 enum { A5_FIRE=0x3caf8530, A5_ITEM1=0x33ebbc13, A5_ITEM2=0x33ebbc10,
-       A5_HORSE_MELEE=0x251695e4, A5_GRENADE=0x5babcc60, A5_RELOAD=0x4370acd9 };
+       A5_HORSE_MELEE=0x251695e4, A5_GRENADE=0x5babcc60, A5_RELOAD=0x4370acd9,
+       A5_PRONE=0xd309c1ce, A5_SPRINT=0x3ff1a9ca, A5_MOVE_FB=0xe5a74ae0,
+       A5_MOVE_LR=0x403a2bdf, A5_ZOOM=0x3cb210df, A5_SUPPORT=0x5dcb783a };
 enum { A5_CLEAR,A5_SMOKE,A5_FIRST,A5_PAUSE,A5_SHOTGUN,A5_RIDER,A5_REASONS };
 static volatile LONG a5_pressed,a5_stopped[A5_REASONS],a5_failed,a5_clouds,a5_crossings;
 static struct { Addr projectile,explosion; } a5_types[16];
@@ -29,10 +31,25 @@ typedef struct {
     unsigned mode,pulse;
     ULONGLONG next_hit,select_at,updated;
     bool fired;
+    struct {
+      Addr player,body;
+      ULONGLONG started,last_frame,last_lock;
+      bool hot;
+    } flame;
+    struct {
+      ULONGLONG pose_until,support_until,settle_until,ready_since,observed,rifle_at,shotgun_at;
+      unsigned rounds;
+      bool went_prone,zoom;
+    } tank;
   } attack;
 } A5Track;
 static A5Track a5_tracks[254];
 static volatile LONG a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed;
+static volatile LONG a5_flame_hot,a5_flame_longest,a5_flame_continued;
+enum { STOP_AIM,STOP_RANGE,STOP_TARGET,STOP_SMOKE,STOP_WEAPON,STOP_GAP,STOP_COUNT };
+static volatile LONG a5_flame_end[STOP_COUNT];
+static volatile LONG a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose;
+static bool a5_at_layout_ready;
 
 static void a5_reset_stats(void) {
   InterlockedExchange(&a5_pressed,0);
@@ -46,10 +63,26 @@ static void a5_reset_stats(void) {
   InterlockedExchange(&a5_blade,0);
   InterlockedExchange(&a5_switches,0);
   InterlockedExchange(&a5_missed,0);
+  InterlockedExchange(&a5_flame_hot,0);
+  InterlockedExchange(&a5_flame_longest,0);
+  InterlockedExchange(&a5_flame_continued,0);
+  for (unsigned i=0;i<STOP_COUNT;i++) InterlockedExchange(a5_flame_end+i,0);
+  InterlockedExchange(&a5_at_down,0);
+  InterlockedExchange(&a5_at_ready,0);
+  InterlockedExchange(&a5_at_shot,0);
+  InterlockedExchange(&a5_at_close,0);
+  InterlockedExchange(&a5_at_wait,0);
+  InterlockedExchange(&a5_at_no_pose,0);
   for (unsigned i=1;i<A5_REASONS;i++) InterlockedExchange(a5_stopped+i,0);
 }
 
 static void a5_report_sight(void) {
+  plog("alpha5 flame holds=%ld reached_500ms=%ld max_ms=%ld continued=%ld stop_aim=%ld range=%ld target=%ld smoke=%ld weapon=%ld gap=%ld",
+       a5_flame,a5_flame_hot,a5_flame_longest,a5_flame_continued,a5_flame_end[STOP_AIM],
+       a5_flame_end[STOP_RANGE],a5_flame_end[STOP_TARGET],a5_flame_end[STOP_SMOKE],
+       a5_flame_end[STOP_WEAPON],a5_flame_end[STOP_GAP]);
+  plog("alpha5 tank hunter prone=%ld supported=%ld rifle_input=%ld sawn_input=%ld waiting=%ld missing_pose=%ld",
+       a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose);
   plog("alpha5 ai_input flame=%ld club=%ld sidearm=%ld rifle=%ld mounted_melee=%ld switch=%ld failed=%ld",
        a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed);
   AcquireSRWLockShared(&sight_lock);
@@ -263,7 +296,7 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   bool view=(spot_int(input+0x4d0)&1) && isfinite(angles[0]) && isfinite(angles[1]);
   float pressed=a5_read_action(input,A5_FIRE);
   bool fire=pressed>0 && isfinite(pressed);
-  if (!horse && fire && firing!=1) {
+  if (!horse && fire && firing!=1 && __atomic_load_n(&t5_special_life[i],__ATOMIC_ACQUIRE)!=soldier) {
     /* The same input also operates tools. A held primary or secondary
        can still have a queued shot after the intent byte was cleared. */
     Addr held=a5_held(soldier);
@@ -279,7 +312,7 @@ static void a5_fire_at(Addr player,Addr input,ULONGLONG now) {
   if (firing==1) InterlockedIncrement(&t5_aim_ready);
   unsigned reason=a5_target(track,state,(unsigned)i,&command,view,now);
   if (horse || __atomic_load_n(&t5_special_life[i],__ATOMIC_ACQUIRE)==soldier || track->attack.mode)
-    a5_special_input(track,player,(unsigned)i,input,state,view,reason,now,&command);
+    a5_special_input(track,player,(unsigned)i,input,state,view,&reason,now,&command);
   fire=command.fire;
   if (fire) {
     InterlockedIncrement(&a5_pressed);

@@ -9,6 +9,8 @@ static struct {
   char old_name[24],label[24];
 } t5_labels[254];
 
+#include "scoreboard_names.inc"
+
 static int t5_label_order(const void *a,const void *b) {
   return _stricmp(((const T5RoleLabel *)a)->kit,((const T5RoleLabel *)b)->kit);
 }
@@ -89,6 +91,10 @@ static void t5_role_names(const T5Roster *view) {
         !current.name[0] || !memchr(current.name,0,sizeof current.name) ||
         !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,current.name,-1,NULL,0)) continue;
     if (!slot->old_name[0] && slot->label[0]) memcpy(slot->old_name,current.name,sizeof current.name);
+    if (a5_board_ready) {
+      if (different && slot->label[0]) ++changed;
+      continue;
+    }
     const char *next=slot->label[0] ? slot->label : slot->old_name;
     if (!next[0] || !strcmp(current.name,next)) continue;
     BotIdentity *identity=(BotIdentity *)address;
@@ -99,5 +105,6 @@ static void t5_role_names(const T5Roster *view) {
     if (!slot->label[0]) slot->old_name[0]=0;
     ++changed;
   }
-  if (changed) plog("role names: %u NPC display labels refreshed",changed);
+  if (a5_board_ready) a5_publish_board(view);
+  else if (changed) plog("role names: %u server labels changed, scoreboard not confirmed",changed);
 }
