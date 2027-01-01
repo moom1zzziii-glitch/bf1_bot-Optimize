@@ -85,12 +85,15 @@ static void tank_hunter_test(Addr bot,Addr body,Addr primary,Addr shotgun,T5Elit
   seat->kind=ELITE_KIND_ANTITANK;seat->sidearm=true;
   active_weapon=primary;stops=0;
   assert(t5_owned(bot)==0);
+  AT(Addr,body,0x538)=0;
   assert(!engagement(92000,80) && ai_key[6] && stops==2);
   assert(!engagement(92100,80) && !ai_key[6]);
   AT(unsigned,state,0x78)=1; /* crouch is not prone */
   assert(!engagement(92300,80)&&!ai_key[6]);
   AT(unsigned,state,0x78)=2;
   assert(!engagement(93200,80) && !ai_key[9]);
+  assert(a5_at_no_support>0 && !ai_key[6]);
+  AT(Addr,body,0x538)=(Addr)support+0x30;
   assert(!engagement(93500,80) && ai_key[9]);
   AT(BYTE,support,0x2ae)=1;
   assert(!engagement(95100,80) && !ai_key[9]); /* still deploying, time alone cannot shoot */
@@ -114,12 +117,15 @@ static void tank_hunter_test(Addr bot,Addr body,Addr primary,Addr shotgun,T5Elit
   assert(!engagement(97600,36));
   assert(engagement(98900,60)==1);
   AT(Addr,support,0x2b0)=0;
-  assert(!engagement(102000,60)&&a5_at_no_pose);
+  assert(!engagement(102000,60)&&a5_at_no_support);
   AT(Addr,support,0x2b0)=body;
   seat->sidearm=false;
   assert(!(engagement(102200,8)&4));
   assert(a5_at_down>=2 && a5_at_ready>=2 && a5_at_close>=2 && a5_at_shot>=2 && a5_at_wait);
   AT(Addr,body,0x538)=AT(Addr,body,0x80)=0;
+  a5_tracks[0]=(A5Track){0};
+  assert(!engagement(104000,42)&&ai_key[6]&&a5_at_no_pose);
+  assert(!engagement(107000,42)&&!ai_key[6]);
   a5_at_layout_ready=false;
   a5_tracks[0]=(A5Track){0};
   puts("Tank hunter: stand/crouch -> prone -> real support -> fire -> close shotgun x2 -> reload -> return; separate timers and ownership OK");
@@ -217,7 +223,7 @@ static void scoreboard_test(T5Roster *view,Addr ordinary,Addr recon,Addr rare) {
   frame_gpr[CX]=(Addr)&dest;frame_gpr[DX]=(Addr)start;frame_gpr[R8]=strlen(start);
   frame_gpr[R14]=(Addr)client;frame_gpr[DI]=(Addr)local;
   RUN(a5_board_main,a5_main_label);
-  assert(!strcmp(dest.data,"\xE6\xA4\x9B"));
+  assert(!strcmp(dest.data,"\xE7\x8A\xAC\xE8\xB5\xB0\xE6\xA4\x9B"));
   AT(Addr,client,0x38)=0; /* client view without the tagged server id */
   AT(Addr,roster[1],0x11a8)=recon;
   t5_role_names(view);
@@ -248,11 +254,12 @@ static void scoreboard_test(T5Roster *view,Addr ordinary,Addr recon,Addr rare) {
   AT(Addr,roster[1],0x11a8)=0;
   puts("Scoreboard: two distinct UI row paths, cached random name, identity, class and elite changes, world teardown and human guards OK");
 }
+#include "display_names.inc"
 static void role_label_test(void) {
   WCHAR temp[MAX_PATH],file[MAX_PATH];
   assert(GetTempPathW(MAX_PATH,temp) && GetTempFileNameW(temp,L"bot",0,file));
   FILE *out=_wfopen(file,L"wb");assert(out);
-  fputs("ukassault\t\xE6\xA4\x9B\nukscout\tjacket\nuksentrysmg_verdun\tlabel\n",out);
+  fputs("ukassault\t\xE7\x8A\xAC\xE8\xB5\xB0\xE6\xA4\x9B\nukscout\tjacket\nuksentrysmg_verdun\tlabel\n",out);
   fclose(out);
   assert(t5_load_roles(file)&&t5_role_count==3);
   Addr ordinary[3]={[2]=(Addr)"Gameplay/Kits/UKAssault"};
@@ -263,7 +270,7 @@ static void role_label_test(void) {
   strcpy(id->name,"Bot_001");
   T5Roster view={.n=1,.bots={{.team=2,.body=body,.player=player}}};
   AT(Addr,player,0x11a8)=(Addr)ordinary;
-  t5_role_names(&view);assert(!strcmp(id->name,"\xE6\xA4\x9B"));
+  t5_role_names(&view);assert(!strcmp(id->name,"\xE7\x8A\xAC\xE8\xB5\xB0\xE6\xA4\x9B"));
   AT(Addr,player,0x11a8)=(Addr)recon;
   t5_role_names(&view);assert(!strcmp(id->name,"jacket"));
   t5_elites[1][0]=(T5Elite){.player=player,.bot=0,.body=body,.kit=(Addr)rare,.spawned=true};
@@ -274,6 +281,7 @@ static void role_label_test(void) {
   AT(Addr,player,0x11a8)=0;view.bots[0].player=player;t5_role_names(&view);
   assert(!strcmp(id->name,"Bot_001")&&id->id==T5_BOT_BASE+1);
   scoreboard_test(&view,(Addr)ordinary,(Addr)recon,(Addr)rare);
+  test_all_labels(&view,(Addr)ordinary,(Addr)recon,(Addr)rare);
   out=_wfopen(file,L"wb");assert(out);fputs("ukassault\t123456789012345678901234\n",out);fclose(out);
   assert(!t5_load_roles(file)&&!t5_role_count);
   assert(DeleteFileW(file));

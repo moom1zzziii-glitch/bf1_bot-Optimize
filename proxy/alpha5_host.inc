@@ -196,6 +196,8 @@ static bool a5_host_start(Addr mod,Addr host,const WCHAR *file) {
   if (t5_role_count && !alpha_server && !alpha_client) {
     bool ok=a5_start_board(mod,host);
     plog("scoreboard roles: ui=%u",ok);
+    bool shared=ok && a5_start_names(mod,host);
+    plog("display roles: shared=%u",shared);
   }
   if (GetPrivateProfileIntW(s,L"ElitePlayers",1,file)==1 &&
       !a5_player_start(host,!alpha_server,true))

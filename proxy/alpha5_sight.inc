@@ -49,6 +49,7 @@ static volatile LONG a5_flame_hot,a5_flame_longest,a5_flame_continued;
 enum { STOP_AIM,STOP_RANGE,STOP_TARGET,STOP_SMOKE,STOP_WEAPON,STOP_GAP,STOP_COUNT };
 static volatile LONG a5_flame_end[STOP_COUNT];
 static volatile LONG a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose;
+static volatile LONG a5_at_pose_ok,a5_at_no_support,a5_at_unsettled;
 static bool a5_at_layout_ready;
 
 static void a5_reset_stats(void) {
@@ -73,6 +74,9 @@ static void a5_reset_stats(void) {
   InterlockedExchange(&a5_at_close,0);
   InterlockedExchange(&a5_at_wait,0);
   InterlockedExchange(&a5_at_no_pose,0);
+  InterlockedExchange(&a5_at_pose_ok,0);
+  InterlockedExchange(&a5_at_no_support,0);
+  InterlockedExchange(&a5_at_unsettled,0);
   for (unsigned i=1;i<A5_REASONS;i++) InterlockedExchange(a5_stopped+i,0);
 }
 
@@ -81,8 +85,8 @@ static void a5_report_sight(void) {
        a5_flame,a5_flame_hot,a5_flame_longest,a5_flame_continued,a5_flame_end[STOP_AIM],
        a5_flame_end[STOP_RANGE],a5_flame_end[STOP_TARGET],a5_flame_end[STOP_SMOKE],
        a5_flame_end[STOP_WEAPON],a5_flame_end[STOP_GAP]);
-  plog("alpha5 tank hunter prone=%ld supported=%ld rifle_input=%ld sawn_input=%ld waiting=%ld missing_pose=%ld",
-       a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose);
+  plog("alpha5 tank hunter prone=%ld supported=%ld rifle_input=%ld sawn_input=%ld waiting=%ld missing_pose=%ld prone_frames=%ld no_bipod=%ld unsettled=%ld",
+       a5_at_down,a5_at_ready,a5_at_shot,a5_at_close,a5_at_wait,a5_at_no_pose,a5_at_pose_ok,a5_at_no_support,a5_at_unsettled);
   plog("alpha5 ai_input flame=%ld club=%ld sidearm=%ld rifle=%ld mounted_melee=%ld switch=%ld failed=%ld",
        a5_flame,a5_club,a5_sidearm,a5_rifle,a5_blade,a5_switches,a5_missed);
   AcquireSRWLockShared(&sight_lock);

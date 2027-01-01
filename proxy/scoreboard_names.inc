@@ -15,11 +15,13 @@ static volatile LONG a5_board_main_reads,a5_board_extra_reads,a5_board_by_id,a5_
 static volatile LONG a5_board_misses,a5_board_copied,a5_board_copy_failed;
 static unsigned a5_board_published;
 static ULONGLONG a5_next_board_report;
+#include "display_names.inc"
 
 static void a5_clear_board(void) {
   if (!a5_board_ready) return;
   AcquireSRWLockExclusive(&a5_board_lock);
   memset(a5_score_entries,0,sizeof a5_score_entries);
+  for (unsigned i=0;i<ARRAYSIZE(a5_check_after);++i) InterlockedExchange(a5_check_after+i,0);
   ReleaseSRWLockExclusive(&a5_board_lock);
   a5_board_published=0;
 }
@@ -33,19 +35,24 @@ static void a5_publish_board(const T5Roster *view) {
     const T5BotView *p=i<view->n ? &view->bots[i] : NULL;
     A5BoardEntry *to=a5_score_entries+i;
     if (!p || !p->player || p->player!=from->player || p->team!=from->team ||
-        (p->body && p->body!=from->body) || !from->label[0] || !from->old_name[0] ||
+        (p->body && p->body!=from->body) || !from->old_name[0] ||
+        (!from->label[0] && !a5_display_allowed()) ||
         !playing_team(p->team) || p->slot>=255) {
       to->team=0;
       continue;
     }
+    const char *visible=from->label[0] ? from->label : from->old_name;
+    if (to->team!=p->team || to->slot!=p->slot || strcmp(to->label,visible))
+      InterlockedExchange(a5_check_after+i,0);
     to->team=p->team;to->slot=p->slot;
     memcpy(to->initial,from->old_name,sizeof to->initial);
-    memcpy(to->label,from->label,sizeof to->label);
-    ++count;
+    memcpy(to->label,visible,sizeof to->label);
+    if (from->label[0]) ++count;
   }
   ReleaseSRWLockExclusive(&a5_board_lock);
   ULONGLONG now=GetTickCount64();
-  if ((count && !a5_board_published) || (now>=a5_next_board_report && (a5_board_main_reads || a5_board_extra_reads))) {
+  if ((count && !a5_board_published) || (now>=a5_next_board_report && (a5_board_main_reads || a5_board_extra_reads || a5_names_ready))) {
+    a5_names_report();
     plog("scoreboard roles: published=%u rows=%ld extra=%ld id=%ld initial=%ld copied=%ld missed=%ld failed=%ld",
          count,a5_board_main_reads,a5_board_extra_reads,a5_board_by_id,a5_board_by_label,
          a5_board_copied,a5_board_misses,a5_board_copy_failed);

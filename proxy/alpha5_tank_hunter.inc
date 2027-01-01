@@ -18,9 +18,9 @@ static bool a5_support_layout(Addr host) {
     spot_bytes(host+0xeba260,"\x8b\x41\x78\xc3",4);
 }
 
-typedef struct { unsigned pose; bool can,active,entering; } A5Support;
-static bool a5_support_state(Addr soldier,A5Support *out) {
-  if (!a5_at_layout_ready || spot_ptr(soldier)!=t5_host+0x2c6c608) return false;
+typedef struct { bool can,active,entering; } A5Support;
+static bool a5_pose_state(Addr soldier,unsigned *pose) {
+  if (!a5_at_layout_ready) return false;
   Addr character=spot_ptr(soldier+0x80);
   Addr handle=spot_ptr(character+0x30),manager=spot_ptr(character+0x58);
   unsigned key;
@@ -31,7 +31,10 @@ static bool a5_support_state(Addr soldier,A5Support *out) {
   Addr rows=spot_ptr(page+0x130);
   if (!rows) return false;
   Addr state=spot_ptr(rows+8*(key&0xffff));
-  if (!state || !spot_read(state+0x78,&out->pose,4) || out->pose>2) return false;
+  return state && spot_read(state+0x78,pose,sizeof *pose) && *pose<=2;
+}
+static bool a5_support_state(Addr soldier,A5Support *out) {
+  if (!a5_at_layout_ready) return false;
   /* The component registers its embedded interface with the soldier.
      A foreign or detached component is not proof of weapon support. */
   Addr binding=spot_ptr(soldier+0x4c0+0x78);
@@ -49,8 +52,8 @@ static void a5_tank_leave(A5Track *track,Addr input,bool stand,ULONGLONG now) {
   __typeof__(track->attack) *a=&track->attack;
   if (a->tank.zoom) { a5_button(input,A5_ZOOM,false); a->tank.zoom=false; }
   if (stand && a->tank.went_prone) {
-    A5Support support;
-    if (!a->pulse && a5_support_state(track->soldier,&support) && support.pose==2) {
+    unsigned pose;
+    if (!a->pulse && a5_pose_state(track->soldier,&pose) && pose==2) {
       a5_button(input,A5_PRONE,true);a->pulse=A5_PRONE;
       a->tank.pose_until=now+1200;
     }
@@ -117,25 +120,33 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
     return;
   }
 
-  A5Support support;
-  if (!a5_support_state(track->soldier,&support)) {
-    a5_tank_leave(track,input,false,now);
-    InterlockedIncrement(&a5_at_no_pose);
-    return;
-  }
+  if (!a5_at_layout_ready) {InterlockedIncrement(&a5_at_no_pose);return;}
+  unsigned pose=0;
+  bool measured=a5_pose_state(track->soldier,&pose);
+  if (!measured) InterlockedIncrement(&a5_at_no_pose);
   /* Stop sprinting and sliding the bipod. Never modify position, pose,
      inventory, shot results or damage directly. */
   a5_write_axis(input,A5_MOVE_FB,0);
   a5_write_axis(input,A5_MOVE_LR,0);
   a5_write_button(input,A5_SPRINT,0);
-  if (support.pose!=2) {
+  /* A bipod is sometimes absent until the character has gone prone.
+     Never require a deployed bipod just to request the initial posture.
+     Without a pose readback send at most one toggle for this engagement. */
+  if (!measured || pose!=2) {
     a5_tank_leave(track,input,false,now);
-    if (!reload && now>=t->pose_until) {
+    if (!reload && now>=t->pose_until && (measured || !t->went_prone)) {
       if (a5_button(input,A5_PRONE,true)) InterlockedIncrement(&a5_at_down);
       a->pulse=A5_PRONE;
       t->went_prone=true;t->pose_until=now+1600;
       if (t->settle_until<now+1100) t->settle_until=now+1100;
     }
+    return;
+  }
+  InterlockedIncrement(&a5_at_pose_ok);
+  A5Support support;
+  if (!a5_support_state(track->soldier,&support)) {
+    InterlockedIncrement(&a5_at_no_support);
+    a5_tank_leave(track,input,false,now);
     return;
   }
   if (!support.active || !support.can) {
@@ -155,7 +166,9 @@ static void a5_tank_input(A5Track *track,Addr player,Addr input,Addr state,bool 
   if (reload) { a5_tank_leave(track,input,false,now);return; }
   if (!t->zoom || a5_read_action(input,A5_ZOOM)<0.5f) a5_button(input,A5_ZOOM,true);
   t->zoom=true;
-  if (last || reason || now<t->settle_until || now-t->ready_since<340 || now<t->rifle_at) return;
+  if (last || reason || now<t->settle_until || now-t->ready_since<340 || now<t->rifle_at) {
+    InterlockedIncrement(&a5_at_unsettled);return;
+  }
   if (a5_button(input,A5_FIRE,true)) {
     cmd->fire=a->fired=true;
     t->rifle_at=now+3000;

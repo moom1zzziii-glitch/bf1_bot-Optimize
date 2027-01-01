@@ -903,6 +903,17 @@ begin a5_host_deploy
     jmp [rip+r2_a5_host_deploy_slots+8]
 slots a5_host_deploy,2
 
+/* The player extension owns its formatted name and is updated even when
+   the scoreboard is closed. Keep the native timer and UI work intact. */
+begin a5_name_update
+    save
+    mov rcx,rdi
+    call [rip+r2_a5_name_update_slots]
+    restore
+    lea rbx,[rdi+0x90]
+    jmp [rip+r2_a5_name_update_slots+8]
+slots a5_name_update,2
+
 /* Offline row creation uses three string arguments. Supply the client
    player of this row as a fourth argument in each of the two views. */
 begin a5_board_main

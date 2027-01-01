@@ -1,5 +1,5 @@
 /* Optional, per-profile kit display names. Only the offline simulation
-   receives the table. Never change the account or the server slot number. */
+   receives the table; the local UI consumes its matched names. */
 typedef struct { char kit[84],name[24]; } T5RoleLabel;
 static T5RoleLabel t5_roles[512];
 static unsigned t5_role_count;
@@ -91,18 +91,18 @@ static void t5_role_names(const T5Roster *view) {
         !current.name[0] || !memchr(current.name,0,sizeof current.name) ||
         !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,current.name,-1,NULL,0)) continue;
     if (!slot->old_name[0] && slot->label[0]) memcpy(slot->old_name,current.name,sizeof current.name);
-    if (a5_board_ready) {
-      if (different && slot->label[0]) ++changed;
-      continue;
-    }
+    if (a5_board_ready && !a5_display_allowed()) continue;
     const char *next=slot->label[0] ? slot->label : slot->old_name;
+    a5_server_display(b->player,bot,next);
     if (!next[0] || !strcmp(current.name,next)) continue;
     BotIdentity *identity=(BotIdentity *)address;
     if (identity->id!=current.id) continue;
     char label[sizeof current.name]={0};
     strcpy(label,next);
     memcpy(identity->name,label,sizeof identity->name);
-    if (!slot->label[0]) slot->old_name[0]=0;
+    /* A newly unmapped kit must also restore the original client name.
+       Retain the callsign until this NPC leaves the roster. */
+    if (!slot->label[0] && !a5_display_allowed()) slot->old_name[0]=0;
     ++changed;
   }
   if (a5_board_ready) a5_publish_board(view);
